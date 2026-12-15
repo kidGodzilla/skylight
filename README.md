@@ -6,7 +6,7 @@ Talk to your Mac and it does the work. Skylight lives in the notch, sees the scr
 
 ## Install
 
-1. Open `Skylight.dmg` and drag Skylight into Applications.
+1. [Download Skylight](https://github.com/kidGodzilla/skylight/releases/latest/download/Skylight.dmg), open it and drag Skylight into Applications.
 2. Open it. Setup asks for three permissions, gets the model, tests your mic and opens a demo.
 
 You need Apple silicon, macOS 26.2 or later and at least 24 GB of memory. 32 GB or more is recommended; 24 GB is untested.
@@ -37,7 +37,13 @@ Choose your own team under Signing & Capabilities, then run. Without a team, bui
 package/release.sh
 ```
 
-Other Macs block that build until you allow it in System Settings, Privacy & Security. For one that opens normally, use a Developer ID certificate:
+Other Macs block that build until you allow it in System Settings, Privacy & Security. For one that opens normally, use a paid Apple developer account. If it is signed in to Xcode:
+
+```sh
+XCODE_TEAM=TEAMID package/release.sh
+```
+
+Or with your own Developer ID certificate:
 
 ```sh
 SIGN="Developer ID Application: Name (TEAM)" NOTARY=profile package/release.sh
