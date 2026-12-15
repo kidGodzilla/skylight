@@ -16,12 +16,17 @@ struct Step: Identifiable {
     @Published var steps: [Step] = []
     @Published var running = false
     @Published var pending: Action?
-    @Published var listening = false { didSet { listening ? ears.start() : ears.stop() } }
+    @Published var listening = false {
+        didSet {
+            UserDefaults.standard.set(listening, forKey: "listening")
+            listening ? ears.start() : ears.stop()
+        }
+    }
 
     @AppStorage("width") var width = 1024
     @AppStorage("effort") var effort = "off"
     @AppStorage("settle") var settle = 250
-    @AppStorage("speak") var speak = true
+    @AppStorage("speak") var speak = false
     @AppStorage("dryRun") var dryRun = false
 
     var beforeRun: () -> Void = {}
@@ -52,6 +57,8 @@ struct Step: Identifiable {
         ears.onUtterance = { [weak self] in self?.submit($0) }
         ears.onStatus = { [weak self] in if self?.running == false { self?.status = $0 } }
         ears.onError = { [weak self] in self?.listening = false; self?.status = $0 }
+        if UserDefaults.standard.bool(forKey: "listening") { DispatchQueue.main.async { self.listening = true } }
+        mouth.onPlaying = { [weak self] in self?.ears.muted = $0 }  // Don't transcribe ourselves.
         watchUser()
     }
 
@@ -104,6 +111,7 @@ struct Step: Identifiable {
     }
 
     private func start(_ text: String) {
+        mouth.stop()
         task = pinned(text, to: Windows.name())
         (steps, history, before, resumedAt) = ([], [], nil, 0)
         (takenOver, clicks, keys) = (false, 0, 0)
@@ -122,15 +130,8 @@ struct Step: Identifiable {
             running = false
             guard !final.isEmpty else { return }
             status = final
-            if speak { await say(final) }
+            if speak { mouth.speak(final) }
         }
-    }
-
-    private func say(_ text: String) async {
-        let wasListening = listening
-        if wasListening { ears.stop() }  // Don't transcribe ourselves.
-        do { try await mouth.speak(text) } catch { status = "\(text) (voice: \(error.localizedDescription))" }
-        if wasListening, listening { ears.start() }
     }
 
     private func loop() async throws -> String {
@@ -215,7 +216,7 @@ struct Step: Identifiable {
         replied = false
         status = question
         history.append("Asked the user: \(question) Any answer is in the task updates.")
-        if speak { await say(question) }
+        if speak { mouth.speak(question) }
         while !replied { try await Task.sleep(for: .milliseconds(100)) }
         status = task
     }

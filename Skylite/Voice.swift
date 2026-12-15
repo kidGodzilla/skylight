@@ -1,32 +1,45 @@
 import AVFoundation
 import FluidAudio
 
-/// Kokoro on the Neural Engine, leaving the GPU to Qwen. First use downloads the voice model.
+/// Kokoro on the Neural Engine, leaving the GPU to Qwen. First use downloads the voice model (about 1 GB).
+/// Never blocks: a reply that comes before the voice is ready is simply not spoken.
 @MainActor final class Mouth {
-    private var loading: Task<KokoroAneManager, Error>?
-    private var player: AVAudioPlayer?
+    private var kokoro: KokoroAneManager?
+    private var loading = false
+    private var speech: Task<Void, Never>?
 
-    @discardableResult func load() -> Task<KokoroAneManager, Error> {
-        if let loading { return loading }
-        let t = Task.detached {
-            let k = KokoroAneManager(defaultVoice: "af_heart", version: .v3)
-            try await k.initialize(prewarm: .stages)
-            return k
+    /// True only while sound is playing, so the mic can ignore it.
+    var onPlaying: (Bool) -> Void = { _ in }
+
+    func load() {
+        guard kokoro == nil, !loading else { return }
+        loading = true
+        Task {
+            kokoro = try? await Task.detached {
+                let k = KokoroAneManager(defaultVoice: "af_heart", version: .v3)
+                try await k.initialize(prewarm: .stages)
+                return k
+            }.value
+            loading = false
         }
-        loading = t
-        return t
     }
 
-    /// Returns when playback ends.
-    func speak(_ text: String) async throws {
-        let kokoro: KokoroAneManager
-        do { kokoro = try await load().value } catch { loading = nil; throw error }
-        let p = try AVAudioPlayer(data: try await kokoro.synthesize(text: text))
-        player = p
-        p.play()
-        while p.isPlaying, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(50)) }
-        p.stop()
+    /// One voice at a time: a new reply replaces the current one.
+    func speak(_ text: String) {
+        guard let kokoro else { return load() }
+        let previous = speech
+        previous?.cancel()
+        speech = Task {
+            await previous?.value
+            guard !Task.isCancelled, let wav = try? await kokoro.synthesize(text: text),
+                  !Task.isCancelled, let player = try? AVAudioPlayer(data: wav) else { return }
+            onPlaying(true)
+            player.play()
+            while player.isPlaying, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(50)) }
+            player.stop()
+            onPlaying(false)
+        }
     }
 
-    func stop() { player?.stop() }
+    func stop() { speech?.cancel() }
 }
