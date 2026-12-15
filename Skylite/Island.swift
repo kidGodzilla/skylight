@@ -243,7 +243,7 @@ struct Island: View {
         VStack(alignment: .leading, spacing: 10) {
             rule
             pick("Width", [768, 1024, 1512], agent.width) { agent.width = $0 }
-            pick("Thinking", ["off", "low", "high"], agent.effort) { agent.effort = $0 }
+            pick("Thinking", ["auto", "off", "low", "high"], agent.effort) { agent.effort = $0 }
             pick("Settle", [0, 100, 250, 500, 1000], agent.settle) { agent.settle = $0 }
             HStack(spacing: 6) {
                 Button("Speak") { agent.speak.toggle(); agent.objectWillChange.send() }.buttonStyle(Chip(on: agent.speak))
