@@ -1,31 +1,32 @@
 import AVFoundation
-import Speech
+import FluidAudio
 
-/// On-device speech recognition with one continuous mic session. An utterance ends after a short silence.
-/// Errors stop listening and are reported; nothing restarts by itself.
+/// Listens for whole utterances. Sound is recorded until the person is really finished, then that one recording is
+/// transcribed on its own, so text is never stitched together, repeated or sent in pieces.
 @MainActor final class Ears {
     var onPartial: (String) -> Void = { _ in }
-    var onUtterance: (String) -> Void = { _ in }
+    /// What was just said. If it continues the last utterance ("Open the email" … "from Sam"), `whole` is both as one.
+    var onUtterance: (_ text: String, _ whole: String?) -> Void = { _, _ in }
+    /// Whether the last utterance can still be continued: nothing has been done about it yet.
+    var canExtend: () -> Bool = { false }
     var onStatus: (String) -> Void = { _ in }
     var onError: (String) -> Void = { _ in }
-    var silence = 0.9  // Shorter splits commands at a natural pause
 
+    /// Someone is speaking, or paused mid-sentence.
+    private(set) var hearing = false
     /// How loud the voice is right now, 0 to 1.
-    var level: Float { feeder?.level ?? 0 }
-
+    var level: Float { recorder?.level ?? 0 }
     /// Ignores sound without ending the session.
-    var muted = false { didSet { feeder?.muted = muted } }
+    var muted = false { didSet { recorder?.muted = muted } }
+
+    /// Seconds of quiet that end an utterance. A wrong guess is cheap: carrying on extends it.
+    var pause = 0.8
 
     private var engine: AVAudioEngine?
-    private var feeder: Feeder?
+    private var recorder: Recorder?
+    private var work: Task<Void, Never>?
     private var deviceChange: NSObjectProtocol?
     private var started = Date.distantPast
-    private var analyzer: SpeechAnalyzer?
-    private var work: Task<Void, Never>?
-    private var endpoint: Task<Void, Never>?
-    private var settled = ""   // Final text of the current utterance
-    private var volatile = ""  // Text still being revised
-    private var lastResult = Date()
 
     func start() {
         stop()
@@ -33,14 +34,18 @@ import Speech
         work = Task {
             do {
                 guard await AVCaptureDevice.requestAccess(for: .audio) else { throw ModelError("Microphone permission denied") }
+                onStatus("Loading speech model…")
+                try await Parakeet.shared.load()
+                try Task.checkCancellation()
                 let engine = AVAudioEngine()
                 let input = engine.inputNode
-                try await run(format: input.outputFormat(forBus: 0)) { feeder in
-                    feeder.tap(input)
-                    try engine.start()
-                    self.engine = engine
-                    self.watchDevice(engine)
-                }
+                guard let recorder = Recorder(from: input.outputFormat(forBus: 0)) else { throw ModelError("Unsupported microphone format") }
+                recorder.tap(input)
+                try engine.start()
+                self.engine = engine
+                watchDevice(engine)
+                onStatus("Listening")
+                try await run(recorder)
             } catch {
                 guard !Task.isCancelled else { return }
                 stop()
@@ -49,55 +54,52 @@ import Speech
         }
     }
 
-    /// Transcribes until cancelled. `begin` starts the audio source.
-    func run(format: AVAudioFormat, begin: (Feeder) throws -> Void) async throws {
-        guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: "en-US")) else {
-            throw ModelError("On-device speech recognition is unavailable on this Mac")
-        }
-        func makeTranscriber() -> SpeechTranscriber {
-            SpeechTranscriber(locale: locale, transcriptionOptions: [],
-                              reportingOptions: [.volatileResults], attributeOptions: [])
-        }
-        let first = makeTranscriber()
-        if let install = try await AssetInventory.assetInstallationRequest(supporting: [first]) {
-            onStatus("Downloading Apple's speech model…")
-            try await install.downloadAndInstall()
-        }
-        guard let target = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [first]),
-              let feeder = Feeder(from: format, to: target) else { throw ModelError("Unsupported microphone format") }
-        feeder.muted = muted
-        self.feeder = feeder
-        var stream = feeder.nextStream()
-        try Task.checkCancellation()
-        try begin(feeder)
-        onStatus("Listening")
+    func run(_ recorder: Recorder) async throws {
+        self.recorder = recorder
+        recorder.muted = muted
+        var sent: [Float] = []  // The last utterance, in case it continues
+        var pausedAt = -1, pauseText = "", lastPartial = Date.distantPast
 
-        // A fresh recognizer per utterance: a reused one carries leftovers over and starts missing words.
-        // The mic keeps running, and sound that arrives in between waits in the next stream.
         while !Task.isCancelled {
-            let transcriber = makeTranscriber()
-            let analyzer = SpeechAnalyzer(modules: [transcriber], options: .init(priority: .userInitiated, modelRetention: .processLifetime))
-            self.analyzer = analyzer
-            (settled, volatile) = ("", "")
-            try await analyzer.start(inputSequence: stream)
-            endpoint = Task {
-                let next = await utteranceEnd(feeder)
-                guard let next else { return }
-                stream = next
-                try? await analyzer.finalizeAndFinishThroughEndOfInput()
+            try await Task.sleep(for: .milliseconds(50))
+            let now = recorder.state
+            guard now.speaking else {
+                if hearing { hearing = false; onPartial("") }
+                continue
             }
-            for try await r in transcriber.results {
-                let text = String(r.text.characters)
-                if r.isFinal { settled += text; volatile = "" } else { volatile = text }
-                lastResult = Date()
-                if !said.isEmpty, !muted { onPartial(said) }
+            if !hearing {
+                hearing = true
+                if !canExtend() { sent = [] }
+                (pausedAt, pauseText) = (-1, "")
             }
-            await endpoint?.value
-            try Task.checkCancellation()
-            let text = said
-            if muted { continue }
-            if text.isEmpty { onPartial("") } else { onUtterance(text) }
+            if now.quiet < 0.4 {  // Still talking: show words as they come.
+                guard Date().timeIntervalSince(lastPartial) > 0.6 else { continue }
+                lastPartial = Date()
+                let text = try await Parakeet.shared.transcribe(sent + recorder.audio)
+                if recorder.state.speaking, !text.isEmpty { onPartial(text) }
+                continue
+            }
+            if pausedAt != now.lastVoice {  // One transcription per pause.
+                pauseText = try await Parakeet.shared.transcribe(sent + recorder.audio)
+                pausedAt = now.lastVoice
+                if !pauseText.isEmpty { onPartial(pauseText) }
+            }
+            // They may have gone on while that ran.
+            let after = recorder.state
+            guard after.lastVoice == pausedAt, after.quiet >= pause else { continue }
+
+            let new = recorder.take()
+            let text = sent.isEmpty ? pauseText : try await Parakeet.shared.transcribe(new)
+            hearing = false
+            if Self.isNoise(text) { onPartial(""); continue }
+            onUtterance(text, sent.isEmpty ? nil : pauseText)
+            sent = sent.count + new.count < 16_000 * 30 ? sent + new : []
         }
+    }
+
+    private static func isNoise(_ text: String) -> Bool {
+        let words = text.lowercased().split { !$0.isLetter && !$0.isNumber }
+        return words.allSatisfy { ["um", "uh", "hmm", "mm", "mhm", "ah", "oh", "er"].contains($0) }
     }
 
     /// Plugging in headphones stops the engine, so start again on the new device. At most every 2 s, so it can't loop.
@@ -115,97 +117,81 @@ import Speech
         }
     }
 
-    private var said: String {
-        let edges = CharacterSet.whitespacesAndNewlines.union(.init(charactersIn: ",.… "))
-        return String((settled + volatile).drop { $0.unicodeScalars.allSatisfy(edges.contains) })
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    /// Text arrives in bursts, so the audio level decides when speech ended.
-    /// Returns the stream that the next utterance goes to.
-    private func utteranceEnd(_ feeder: Feeder) async -> AsyncStream<AnalyzerInput>? {
-        while !Task.isCancelled {
-            try? await Task.sleep(for: .milliseconds(40))
-            let quiet = feeder.spoke && feeder.quietFor > silence
-            let stalled = !said.isEmpty && Date().timeIntervalSince(lastResult) > 2  // Noisy room
-            if quiet || stalled { return Task.isCancelled ? nil : feeder.nextStream() }
-        }
-        return nil
-    }
-
     func stop() {
         work?.cancel()
-        endpoint?.cancel()
         if let deviceChange { NotificationCenter.default.removeObserver(deviceChange) }
-        deviceChange = nil
         engine?.inputNode.removeTap(onBus: 0)
         engine?.stop()
-        if let analyzer { Task { await analyzer.cancelAndFinishNow() } }
-        (engine, analyzer, work, endpoint, feeder) = (nil, nil, nil, nil, nil)
-        (settled, volatile) = ("", "")
+        (engine, recorder, work, deviceChange, hearing) = (nil, nil, nil, nil, false)
     }
 }
 
-/// Converts audio to the recognizer's format. Runs on the audio thread.
-final class Feeder: @unchecked Sendable {
-    private var out: AsyncStream<AnalyzerInput>.Continuation?
+/// Parakeet v2 (English), on the Neural Engine. First use downloads it (about 500 MB).
+actor Parakeet {
+    static let shared = Parakeet()
+    private var asr: AsrManager?
+
+    func load() async throws {
+        guard asr == nil else { return }
+        let manager = AsrManager(config: .default)
+        try await manager.loadModels(try await AsrModels.downloadAndLoad(version: .v2))
+        asr = manager
+    }
+
+    func transcribe(_ audio: [Float]) async throws -> String {
+        try await load()
+        guard let asr else { return "" }
+        // A little silence on both sides keeps first and last words whole, and meets the minimum length.
+        let pad = [Float](repeating: 0, count: 4_000)
+        var state = try TdtDecoderState()
+        return try await asr.transcribe(pad + audio + pad + pad, decoderState: &state).text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+/// Keeps 16 kHz mono sound and tracks where speech is. `feed` runs on the audio thread.
+final class Recorder: @unchecked Sendable {
+    struct State { var speaking: Bool, quiet: Double, lastVoice: Int }
+
     private let converter: AVAudioConverter
     private let lock = NSLock()
-    private var heard = false, lastLoud = Date(), floor: Float = 0.01, meter: Float = 0
-
-    /// Level over the noise floor, 0 to 1, with a short decay.
-    var level: Float { lock.withLock { silenced ? 0 : meter } }
-
+    private var samples: [Float] = []
+    private var total = 0          // Samples ever received, so positions stay unique
+    private var voiceRun = 0, lastVoice = 0, talking = false
+    private var floor: Float = 0.004, meter: Float = 0
+    private var lastIn: Float = 0, lastOut: Float = 0
+    private var pending: [Float] = []
     private var silenced = false
-    var muted: Bool {
-        get { lock.withLock { silenced } }
-        set { lock.withLock { silenced = newValue } }
-    }
 
-    /// Speech in the current stream.
-    var spoke: Bool { lock.withLock { heard } }
-    var quietFor: TimeInterval { lock.withLock { Date().timeIntervalSince(lastLoud) } }
+    private static let frame = 320       // 20 ms
+    private static let preroll = 8_000   // 0.5 s kept from before speech was noticed
 
-    /// Loud means about 10 dB over a noise floor that falls fast and rises slowly.
-    private func measure(_ b: AVAudioPCMBuffer) {
-        guard let d = b.floatChannelData?[0], b.frameLength > 0 else { return }
-        var sum: Float = 0
-        for i in 0..<Int(b.frameLength) { sum += d[i * b.stride] * d[i * b.stride] }
-        let level = (sum / Float(b.frameLength)).squareRoot()
-        lock.withLock {
-            floor = level < floor ? max(level, 0.0005) : min(floor * 1.005, 0.05)
-            if level > max(floor * 3, 0.003) { (heard, lastLoud) = (true, Date()) }
-            let over = 20 * log10(max(level, 1e-6) / max(floor, 1e-6))
-            meter = max(min(max((over - 6) / 22, 0), 1), meter * 0.7)
-        }
-    }
-
-    init?(from: AVAudioFormat, to: AVAudioFormat) {
-        guard from.sampleRate > 0, let c = AVAudioConverter(from: from, to: to) else { return nil }
+    init?(from format: AVAudioFormat) {
+        guard format.sampleRate > 0,
+              let target = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false),
+              let c = AVAudioConverter(from: format, to: target) else { return nil }
         c.primeMethod = .none
         converter = c
     }
 
-    /// Ends the current stream and sends sound to a new one, without a gap.
-    func nextStream() -> AsyncStream<AnalyzerInput> {
-        let (stream, next) = AsyncStream<AnalyzerInput>.makeStream()
-        let old = lock.withLock { () -> AsyncStream<AnalyzerInput>.Continuation? in
-            defer { (out, heard) = (next, false) }
-            return out
-        }
-        old?.finish()
-        return stream
+    var state: State { lock.withLock { State(speaking: talking, quiet: Double(total - lastVoice) / 16_000, lastVoice: lastVoice) } }
+    var audio: [Float] { lock.withLock { samples } }
+    var level: Float { lock.withLock { silenced ? 0 : meter } }
+    var muted: Bool {
+        get { lock.withLock { silenced } }
+        set { lock.withLock { silenced = newValue; if newValue { reset() } } }
     }
+
+    /// Hands over the utterance and starts afresh.
+    func take() -> [Float] { lock.withLock { defer { reset() }; return samples } }
+
+    private func reset() { (samples, talking, voiceRun, meter) = ([], false, 0, 0) }
 
     func tap(_ node: AVAudioInputNode) {
         node.installTap(onBus: 0, bufferSize: 2048, format: converter.inputFormat) { [self] buffer, _ in feed(buffer) }
     }
 
     func feed(_ buffer: AVAudioPCMBuffer) {
-        guard !muted else { return }
-        measure(buffer)
-        let ratio = converter.outputFormat.sampleRate / converter.inputFormat.sampleRate
-        let frames = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 16
+        let frames = AVAudioFrameCount(Double(buffer.frameLength) * 16_000 / converter.inputFormat.sampleRate) + 16
         guard let b = AVAudioPCMBuffer(pcmFormat: converter.outputFormat, frameCapacity: frames) else { return }
         var used = false
         converter.convert(to: b, error: nil) { _, status in
@@ -213,6 +199,38 @@ final class Feeder: @unchecked Sendable {
             defer { used = true }
             return used ? nil : buffer
         }
-        if b.frameLength > 0 { _ = lock.withLock { out?.yield(AnalyzerInput(buffer: b)) } }
+        guard b.frameLength > 0, let d = b.floatChannelData?[0] else { return }
+        lock.withLock {
+            guard !silenced else { return }
+            pending.append(contentsOf: UnsafeBufferPointer(start: d, count: Int(b.frameLength)))
+            while pending.count >= Self.frame {
+                measure(pending.prefix(Self.frame))
+                pending.removeFirst(Self.frame)
+            }
+        }
+    }
+
+    private func measure(_ f: ArraySlice<Float>) {
+        samples.append(contentsOf: f)
+        total += f.count
+        var sum: Float = 0
+        for x in f {  // Drop rumble below about 120 Hz.
+            lastOut = 0.954 * (lastOut + x - lastIn)
+            lastIn = x
+            sum += lastOut * lastOut
+        }
+        let level = (sum / Float(f.count)).squareRoot()
+        // The floor follows the room between utterances, and barely moves during one, so long sentences aren't cut.
+        if level < floor { floor = max(floor * 0.9 + level * 0.1, 0.0003) } else { floor *= talking ? 1.0004 : 1.01 }
+        floor = min(floor, 0.03)
+        let over = 20 * log10(max(level, 1e-6) / floor)
+        meter = max(min(max((over - 8) / 24, 0), 1), meter * 0.85)
+
+        // Easy to keep going, harder to start: soft word endings count, clicks and taps don't.
+        let voiced = level > max(floor * (talking ? 2 : 3.2), talking ? 0.0008 : 0.0015)
+        voiceRun = voiced ? voiceRun + 1 : max(0, voiceRun - 1)
+        if !talking, voiceRun >= 6 { talking = true; lastVoice = total }
+        if talking { if voiced, voiceRun >= 2 { lastVoice = total } }
+        else if samples.count > Self.preroll + 3_200 { samples.removeFirst(samples.count - Self.preroll) }
     }
 }

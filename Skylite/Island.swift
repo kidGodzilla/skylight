@@ -50,7 +50,7 @@ struct Island: View {
     private var width: CGFloat {
         let n = sky.notch
         if !open { return n.closed.width + (sky.nudged ? 14 : 0) }
-        if chipsShown || scene == .approval { return 440 }
+        if chipsShown { return 440 }
         let narrow = scene == .standby || scene == .done
         return n.real ? n.gap + (narrow ? 196 : 216) : (narrow ? 250 : 380)
     }
@@ -109,7 +109,7 @@ struct Island: View {
         case .acting: "Acting"
         case .paused: "Paused"
         case .asking: "Question"
-        case .approval: "Allow?"
+        case .approval: "Checking"
         case .done: "Done"
         case .error: "Problem"
         }
@@ -142,8 +142,7 @@ struct Island: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 18).padding(.top, 4).padding(.bottom, 15)
                 }
-                if scene == .approval, let a = agent.pending { approval(a) }
-                if controls || scene == .asking { field }
+                if controls || scene == .asking || scene == .approval { field }
                 if chipsShown { chips }
                 if sky.drawer == .steps { steps }
                 if sky.drawer == .settings { settings }
@@ -164,21 +163,10 @@ struct Island: View {
         }
     }
 
-    private func approval(_ a: Action) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(a.caption).font(.system(size: 19, weight: .semibold)).foregroundStyle(.white).lineLimit(2)
-            HStack(spacing: 10) {
-                Button("No") { agent.answer(false) }.buttonStyle(Big(fill: .white.opacity(sky.contrast ? 0.3 : 0.14), ink: .white))
-                Button("Allow") { agent.answer(true) }.buttonStyle(Big(fill: Color(red: 1, green: 0.80, blue: 0.48), ink: .black))
-            }
-        }
-        .padding(.horizontal, 18).padding(.top, 2).padding(.bottom, 18)
-    }
-
     private var field: some View {
         HStack(spacing: 8) {
             TextField("", text: $agent.input,
-                      prompt: Text(scene == .asking ? "Answer" : agent.running ? "Change direction" : "What should I do?").foregroundStyle(dim))
+                      prompt: Text(scene == .asking || scene == .approval ? (agent.listening ? "Say or type" : "Answer") : agent.running ? "Change direction" : "What should I do?").foregroundStyle(dim))
                 .textFieldStyle(.plain).font(.system(size: 16, design: .serif)).foregroundStyle(.white)
                 .focused($typing)
                 .onSubmit { sky.submit() }
@@ -294,22 +282,6 @@ struct Chip: ButtonStyle {
             .padding(.horizontal, 11).frame(height: height)
             .background(on ? fill.opacity(0.94) : .white.opacity(0.11), in: RoundedRectangle(cornerRadius: height * 0.31, style: .continuous))
             .opacity(c.isPressed ? 0.6 : 1)
-            .contentShape(Rectangle())
-    }
-}
-
-/// The two answers to "Allow?": large, apart, and different.
-struct Big: ButtonStyle {
-    var fill: Color
-    var ink: Color
-
-    func makeBody(configuration c: Configuration) -> some View {
-        c.label
-            .font(.system(size: 17, weight: .semibold))
-            .foregroundStyle(ink)
-            .frame(maxWidth: .infinity).frame(height: 50)
-            .background(fill, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
-            .opacity(c.isPressed ? 0.65 : 1)
             .contentShape(Rectangle())
     }
 }

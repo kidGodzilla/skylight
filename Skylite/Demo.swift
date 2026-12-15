@@ -42,7 +42,6 @@ import SwiftUI
         voice?.invalidate()
         let wasRunning = agent.running
         agent.demoLevel = 0
-        agent.pending = nil
         agent.input = ""
         agent.listening = ![.closed, .nudge, .ready, .error].contains(beat)
         agent.running = [.thinking, .acting, .typing, .paused, .asking, .approval].contains(beat)
@@ -84,8 +83,8 @@ import SwiftUI
         case .approval:
             agent.caption = send.caption
             agent.aim = CGPoint(x: size.width * 0.59, y: size.height * 0.742)
-            agent.pending = send
             agent.phase = .approval
+            agent.show(Note("Send this to Alex?", lasting: true))
             agent.steps = Array(Self.steps.prefix(3))
         case .done:
             agent.steps = Self.steps

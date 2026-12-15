@@ -18,7 +18,6 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
     @Published var status = "Ready"
     @Published var steps: [Step] = []
     @Published var running = false
-    @Published var pending: Action?
     @Published var listening = false {
         didSet {
             guard !demo else { return }
@@ -51,7 +50,6 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
 
     private let screen = Screen(), ears = Ears(), mouth = Mouth()
     private var work: Task<Void, Never>?
-    private var approval: CheckedContinuation<Bool, Never>?
     private var task = ""
     private var history: [String] = []
     private var turns: [Turn] = []  // Earlier requests, in memory only
@@ -60,6 +58,9 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
     private var current: Task<String?, Error>?
     private var asking = false, replied = false
     private var corrections: [String] = []  // Said mid-task, waiting to be picked up
+    private var restated: String?           // The same request, said more fully
+    private var acted = false
+    private var spoken = false               // The task came by voice
     private var rethink = true              // Think before the next step
 
     private var takenOver = false
@@ -83,7 +84,8 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         _dryRun = AppStorage(wrappedValue: false, "dryRun", store: store)
         guard !demo else { return }
         ears.onPartial = { [weak self] in self?.input = $0 }
-        ears.onUtterance = { [weak self] in self?.submit($0) }
+        ears.onUtterance = { [weak self] in self?.hear($0, whole: $1) }
+        ears.canExtend = { [weak self] in self?.canExtend ?? false }
         ears.onStatus = { [weak self] in if self?.running == false { self?.status = $0 } }
         ears.onError = { [weak self] in self?.listening = false; self?.status = $0; self?.phase = .error }
         if UserDefaults.standard.bool(forKey: "listening") { DispatchQueue.main.async { self.listening = true } }
@@ -96,12 +98,33 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         return t.isEmpty ? nil : t[t.count / 2]
     }
 
+    /// A spoken request nothing has been done for yet. More speech belongs to it.
+    private var canExtend: Bool { spoken && running && !acted && !asking }
+
+    private func hear(_ text: String, whole: String?) {
+        if let whole, canExtend, !isStop(text) {
+            input = ""
+            restated = whole
+            status = whole
+            current?.cancel()
+            return
+        }
+        let wasRunning = running
+        submit(text)
+        spoken = running && !wasRunning
+    }
+
+    private func isStop(_ text: String) -> Bool {
+        ["stop", "stop it", "cancel", "never mind", "nevermind"]
+            .contains(text.lowercased().trimmingCharacters(in: .punctuationCharacters.union(.whitespaces)))
+    }
+
     func submit(_ text: String) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         input = ""
         guard !text.isEmpty, !demo else { return }
-        let word = text.lowercased().trimmingCharacters(in: .punctuationCharacters)
-        if ["stop", "stop it", "cancel", "never mind", "nevermind"].contains(word) { return stop("Stopped by the user") }
+        if isStop(text) { return stop("Stopped by the user") }
+        spoken = false
         if running {
             if asking {
                 history.append("User answered: “\(text)”")
@@ -110,7 +133,6 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
                 corrections.append(text)
                 status = text
                 current?.cancel()
-                answer(false)
             }
             return
         }
@@ -119,18 +141,10 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
     }
 
     func stop(_ why: String) {
-        answer(false)
         mouth.stop()
         guard running else { return }
         work?.cancel()
         status = why
-    }
-
-    func answer(_ ok: Bool) {
-        pending = nil
-        ignoreUserUntil = Date().addingTimeInterval(0.8)
-        approval?.resume(returning: ok)
-        approval = nil
     }
 
     private func permitted() -> Bool {
@@ -154,7 +168,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         task = pinned(text, to: Windows.name())
         (steps, history, before, resumedAt) = ([], [], nil, 0)
         (takenOver, clicks, keys) = (false, 0, 0)
-        (corrections, rethink, asking) = ([], true, false)
+        (corrections, restated, acted, rethink, asking) = ([], nil, false, true, false)
         running = true
         status = text
         (phase, aim, caption) = (.thinking, nil, "")
@@ -188,16 +202,20 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         try await screen.prepare()
         for n in 1...maxSteps {
             if takenOver { try await waitForUser() }
+            if let full = restated {
+                task = pinned(full, to: Windows.name())
+                (restated, history, before, rethink) = (nil, [], nil, true)
+            }
             for c in corrections { history.append("User corrected you: “\(c)”") }
             if !corrections.isEmpty { (corrections, rethink, resumedAt) = ([], true, steps.count) }
             let t = Task { try await step(n) }
             current = t
             do {
                 let final = try await withTaskCancellationHandler { try await t.value } onCancel: { t.cancel() }
-                if let final, corrections.isEmpty { return final }
+                if let final, corrections.isEmpty, restated == nil { return final }
             } catch {
                 try Task.checkCancellation()
-                guard takenOver || !corrections.isEmpty else { throw error }
+                guard takenOver || !corrections.isEmpty || restated != nil else { throw error }
             }
         }
         return "I stopped after \(maxSteps) steps."
@@ -222,6 +240,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         // Think at the start, after the user steps in, and when a step did nothing. Otherwise be quick.
         let think = rethink || history.last?.hasSuffix("(no visible change)") == true
         let reply = try await Model(effort: effort == "auto" ? (think ? "low" : "off") : effort).next(task: task, earlier: turns, steps: history, window: now.first ?? "none", jpeg: shot.jpeg)
+        while ears.hearing { try await Task.sleep(for: .milliseconds(50)) }  // Never act or reply over someone talking.
         rethink = false
         let a = reply.action
         status = task
@@ -243,14 +262,13 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
             try await ask(a.say ?? "What should I do next?")
             return nil
         }
-        if a.needsApproval {
-            pending = a
-            phase = .approval
-            let ok = await withCheckedContinuation { approval = $0 }
-            try Task.checkCancellation()
-            guard ok else { return "Okay, I didn't do that." }
-            try await Task.sleep(for: .milliseconds(150))
+        if a.risky {  // Ask in words and take any answer. The model reads it and decides again.
+            steps.append(step)
+            history.append("\(n). Not done yet, checking first: \(a.summary)")
+            try await ask(a.say ?? "\(a.caption)?", as: .approval)
+            return nil
         }
+        if a.action != .wait { acted = true }
         phase = .acting  // Set before the click, so the island can get out of its way.
         t = Date()
         let place = (try? Hands.point(a)).map { " in \(Windows.name(at: $0))" } ?? ""
@@ -271,10 +289,10 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
     }
 
     /// Waits for a typed or spoken answer. Doing something on screen instead counts as a takeover.
-    private func ask(_ question: String) async throws {
+    private func ask(_ question: String, as kind: Phase = .asking) async throws {
         replied = false
         status = question
-        phase = .asking
+        phase = kind
         show(Note(question, lasting: true))
         history.append("Asked the user: \(question)")
         asking = true
@@ -310,7 +328,6 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         takenOver = true
         status = "You have control. I'll continue when you pause."
         current?.cancel()
-        answer(false)
         mouth.stop()
         (phase, aim) = (.paused, nil)
     }
@@ -360,9 +377,9 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         case .keyDown: keys += 1
         case .leftMouseDown, .rightMouseDown: clicks += 1
         case .mouseMoved where !takenOver:
-            // Ignore bumps, and the trip to the Allow button.
+            // Ignore bumps, and moving about while a question is open.
             travel = gap > 0.5 ? moved : travel + moved
-            guard travel > 60, pending == nil else { return }
+            guard travel > 60, !asking else { return }
         default: break
         }
         if !takenOver { takeOver() }

@@ -173,13 +173,13 @@ final class Host<V: View>: NSHostingView<V> {
         if agent.input.isEmpty { typed = false } else if focused { typed = true }
         if agent.typing != (focused || typed) { agent.typing = focused || typed }
         let s: Scene
-        if agent.running || agent.pending != nil {
+        if agent.running {
             switch agent.phase {
             case .approval: s = .approval
             case .acting: s = .acting
             case .paused: s = .paused
             case .asking: s = .asking
-            default: s = agent.pending != nil ? .approval : .thinking
+            default: s = .thinking
             }
         } else if result, agent.phase == .error { s = .error }
         else if result, agent.phase == .done { s = .done }
@@ -328,7 +328,7 @@ final class Host<V: View>: NSHostingView<V> {
         dwell?.cancel()
         hovering = inside
         if inside {
-            guard !entry, scene != .approval else { return }
+            guard !entry else { return }
             nudged = true
             let work = DispatchWorkItem { [weak self] in self?.enter() }
             dwell = work
@@ -346,7 +346,7 @@ final class Host<V: View>: NSHostingView<V> {
 
     /// Opens the field and takes the keyboard. The app in front stays active, so it gets the keys back on exit.
     private func enter() {
-        guard hovering, scene != .approval, !tucked else { return }
+        guard hovering, !tucked else { return }
         (entry, nudged) = (true, false)
         // A running task must not type into the field.
         if agent.running, agent.phase == .thinking || agent.phase == .acting { agent.userDid(.scrollWheel) }
