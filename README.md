@@ -7,7 +7,7 @@ Talk to your Mac and it does the work. Skylight lives in the notch, sees the scr
 1. Open `Skylight.dmg` and drag Skylight into Applications.
 2. Open it. Setup asks for three permissions, gets the model, tests your mic and opens a demo.
 
-You need Apple silicon, macOS 26.2 and at least 24 GB of memory.
+You need Apple silicon, macOS 26.2 or later and at least 24 GB of memory. 32 GB or more is recommended; 24 GB is untested.
 
 | Memory | Model | Download |
 |---|---|---|
@@ -56,3 +56,7 @@ These need a sushi server running, or `--own-engine`. Latest: 26 of 27, 48 of 50
 ## Includes
 
 [sushi](https://github.com/beamivalice/sushi) (MIT, Apache 2.0 and BSD, notices inside the app) and [FluidAudio](https://github.com/FluidInference/FluidAudio). Models download from Hugging Face under their own licences.
+
+## License
+
+[MIT](LICENSE)
