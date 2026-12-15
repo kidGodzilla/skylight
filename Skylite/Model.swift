@@ -212,6 +212,7 @@ struct Model {
     Typing or opening a message is not committed. \
     status: done only if every part of the task visibly happened. A message whose text shows in the reading pane is open, and a highlighted tab, folder or note with its contents showing is open. A file that is only highlighted is not. \
      a typed message is not a sent one, \
+    a picture or file that was asked for counts only if it showed in the message before it was sent, whatever the message says, \
     an unchanged screen is not progress. Compare the last two screens to see what the last step did. Sending closes the message and \
     often returns to where the task began: if the second screen shows the written message and it is gone now after a click on Send, it was sent. When something naturally leaves no trace (copying, muting), done if the right step was taken \
     and nothing contradicts it. If the task was a question, done if the agent's answer is right. If the user declined or changed the task, \

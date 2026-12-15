@@ -51,6 +51,7 @@ enum Hands {
     }
 
     private static func click(_ p: CGPoint, count: Int = 1, right: Bool = false) async throws {
+        try await Desk.bringForward(at: p)
         mouse(.mouseMoved, p)
         try await Task.sleep(for: .milliseconds(20))
         for n in 1...count {

@@ -17,12 +17,12 @@ export const say = text => {
 export const copyPicture = async (canvas, name) => {
   const url = canvas.toDataURL('image/png')
   save('clip', { name, url })
-  window.webkit?.messageHandlers?.copy?.postMessage(url)  // Inside Skylight Demo
+  window.webkit?.messageHandlers?.copy?.postMessage({ name, url })  // Inside Skylight Demo
   try {
     const blob = await new Promise(done => canvas.toBlob(done))
     await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
   } catch {}  // The apps can still hand it to each other.
   say(`${name} copied`)
 }
-export const clip = () => load('clip', () => null)
+export const clip = () => window.COPIED ?? load('clip', () => null)  // Skylight Demo sets COPIED in every window: shared storage can lag
 if ('serviceWorker' in navigator && location.protocol === 'http:') navigator.serviceWorker.register('/sw.js').catch(() => {})

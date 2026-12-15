@@ -120,6 +120,8 @@ struct El {
 
     private func click(_ p: CGPoint, _ count: Int, _ right: Bool) {
         guard let w = visible.first(where: { $0.frame.contains(p) }) else { return }
+        // `--lost-clicks`: a click on a window at the back only brings it forward, as many Mac apps do.
+        if visible.first !== w, CommandLine.arguments.contains("--lost-clicks") { return raise(w) }
         raise(w)
         let q = CGPoint(x: p.x - w.frame.minX, y: p.y - w.frame.minY)
         for (i, x) in [20.0, 40, 60].enumerated() where hypot(q.x - x, q.y - 18) < 8 {

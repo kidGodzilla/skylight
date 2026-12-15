@@ -54,6 +54,7 @@ import AppKit
         func option(_ n: String) -> String? { args.firstIndex(of: n).flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil } }
         let only = option("--practice").flatMap { $0.hasPrefix("--") ? nil : $0.split(separator: ",").map(String.init) }
         if only == ["download"] { return await download() }
+        if let i = args.firstIndex(of: "--server"), args.indices.contains(i + 1), let u = URL(string: args[i + 1]) { Engine.base = u }
         if args.contains("--own-engine") {  // The copy of the model server this app would start itself
             let engine = Engine(alone: true), start = Date()
             engine.start()

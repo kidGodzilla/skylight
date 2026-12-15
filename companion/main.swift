@@ -38,7 +38,7 @@ final class Companion: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
             c.mediaTypesRequiringUserActionForPlayback = []
             c.setURLSchemeHandler(pages, forURLScheme: "skylight-demo")
             c.userContentController.add(self, name: "copy")
-            let web = WKWebView(frame: NSRect(origin: .zero, size: size), configuration: c)
+            let web = Page(frame: NSRect(origin: .zero, size: size), configuration: c)
             web.load(URLRequest(url: URL(string: "skylight-demo://apps/\(path)/")!))
             let step = CGFloat(i)
             let w = NSWindow(contentRect: NSRect(x: area.minX + 24 + step * 32, y: area.maxY - size.height - 40 - step * 26, width: size.width, height: size.height),
@@ -55,7 +55,9 @@ final class Companion: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
 
     /// A chart copied in one window is also on the real clipboard.
     func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
-        guard let s = m.body as? String, let comma = s.firstIndex(of: ","), let png = Data(base64Encoded: String(s[s.index(after: comma)...])) else { return }
+        guard let d = m.body as? [String: String], let s = d["url"], let comma = s.firstIndex(of: ","), let png = Data(base64Encoded: String(s[s.index(after: comma)...])) else { return }
+        for w in windows { (w.contentView as? WKWebView)?.callAsyncJavaScript("window.COPIED = picture", arguments: ["picture": d], in: nil, in: .page) }
+        if CommandLine.arguments.contains("--check") { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setData(png, forType: .png)
     }
@@ -82,7 +84,8 @@ final class Companion: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
         try? await Task.sleep(for: .seconds(2))
         func js(_ i: Int, _ s: String) async -> String { (try? await (windows[i].contentView as! WKWebView).evaluateJavaScript(s)).map { "\($0)" } ?? "failed" }
         for i in apps.indices { print(apps[i].1, "|", await js(i, "document.querySelector('h1').textContent + ' | buttons ' + document.querySelectorAll('button').length + ' | ' + (document.getElementById('problem')?.textContent || 'no problem')")) }
-        _ = await js(1, "[...document.querySelectorAll('button')].find(b => b.textContent === 'Q3').click(); localStorage.setItem('clip', JSON.stringify({ name: 'Q3 revenue chart', url: document.querySelector('canvas').toDataURL() })); 0")
+        _ = await js(1, "[...document.querySelectorAll('button')].find(b => b.textContent === 'Q3').click(); [...document.querySelectorAll('button')].find(b => b.textContent === 'Copy chart').click(); 0")
+        try? await Task.sleep(for: .milliseconds(300))  // Far quicker than anyone clicks
         _ = await js(4, "document.querySelector('[aria-label^=Theo]').click(); [...document.querySelectorAll('button')].find(b => b.textContent === 'Reply').click(); [...document.querySelectorAll('button')].find(b => b.textContent === 'Insert copied picture').click(); 0")
         print("Chart reached the email |", await js(4, "document.querySelector('#body img')?.alt ?? 'no'"))
         for i in apps.indices {
@@ -93,6 +96,9 @@ final class Companion: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
         exit(0)
     }
 }
+
+/// A click works even when its window is at the back.
+final class Page: WKWebView { override func acceptsFirstMouse(for e: NSEvent?) -> Bool { true } }
 
 let app = NSApplication.shared
 let companion = Companion()

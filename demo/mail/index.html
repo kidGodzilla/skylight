@@ -34,7 +34,7 @@ const $ = q => document.querySelector(q)
 const go = change => { Object.assign(s, change); draw() }
 const move = (m, folder) => { m.folder = folder; go({ open: null }); say(`Moved to ${folder}`) }
 const compose = (to = '', subject = '') => { go({ draft: { to, subject, html: '' } }); (to ? $('#body') : $('#to')).focus() }
-const picture = () => { const c = clip(); if (c) { $('#body').append(el('img', { src: c.url, alt: c.name }), el('br')); keep(); say(`${c.name} added`) } }
+const picture = () => { const c = clip(); if (c) { $('#body').append(el('img', { src: c.url, alt: c.name }), el('br')); keep(); say(`${c.name} added`) } else say('No copied picture to insert') }
 const keep = () => { s.draft = { to: $('#to').value, subject: $('#subject').value, html: $('#body').innerHTML }; save('mail', s) }
 const draw = () => {
   save('mail', s)

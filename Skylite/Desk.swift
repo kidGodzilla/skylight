@@ -83,6 +83,26 @@ enum Desk {
         }
     }
 
+    /// The first click on a window at the back often only brings it forward, and the button under it never hears about it. So bring it forward first.
+    static func bringForward(at p: CGPoint) async throws {
+        let moved = await Task.detached { () -> Bool in
+            let system = AXUIElementCreateSystemWide()
+            AXUIElementSetMessagingTimeout(system, 0.3)
+            var hit: AXUIElement?, pid: pid_t = 0
+            guard AXUIElementCopyElementAtPosition(system, Float(p.x), Float(p.y), &hit) == .success, let hit, AXUIElementGetPid(hit, &pid) == .success,
+                  pid != ProcessInfo.processInfo.processIdentifier, let app = NSRunningApplication(processIdentifier: pid), app.activationPolicy == .regular,
+                  let found = read(hit, kAXWindowAttribute), CFGetTypeID(found) == AXUIElementGetTypeID() else { return false }  // Menus, the Dock and the desktop have no window
+            let window = found as! AXUIElement, root = AXUIElementCreateApplication(pid)
+            guard read(window, kAXSubroleAttribute) as? String == kAXStandardWindowSubrole else { return false }
+            AXUIElementSetMessagingTimeout(root, 0.3)
+            if app.isActive, let focused = read(root, kAXFocusedWindowAttribute), CFEqual(focused, window) { return false }
+            AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+            app.activate()
+            return true
+        }.value
+        if moved { try await Task.sleep(for: .milliseconds(250)) }
+    }
+
     private static func confirm(_ problem: String, _ ok: () -> Bool) async throws {
         try await until(ok)
         if !ok() { throw ModelError(problem) }

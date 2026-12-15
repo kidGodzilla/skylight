@@ -2,6 +2,8 @@
 
 Talk to your Mac and it does the work. Skylight lives in the notch, sees the screen, and clicks and types for you. The model runs on your Mac. Screenshots and speech never leave it.
 
+**Tip:** on a newer Mac, turn on Low Power Mode to avoid the extra heat and fan noise.
+
 ## Install
 
 1. Open `Skylight.dmg` and drag Skylight into Applications.
