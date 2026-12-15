@@ -102,7 +102,8 @@ struct El {
             func plain(_ s: String) -> String { s.lowercased().filter { $0.isLetter || $0.isNumber } }
             let want = plain(a.target), all = apps.filter(\.open)
             guard let w = all.first(where: { plain($0.name) == want }) ?? all.first(where: { want.contains(plain($0.app)) && $0.minimized == (verb == "restore") })
-                    ?? all.first(where: { want.contains(plain($0.app)) }) else { throw ModelError("no window called “\(a.target)”") }
+                    ?? all.first(where: { want.contains(plain($0.app)) })
+                    ?? all.first(where: { !$0.title.isEmpty && want.contains(plain($0.title)) }) else { throw ModelError("no window called “\(a.target)”") }
             switch verb {
             case "minimize": w.minimized = true
             case "restore", "front": raise(w)
