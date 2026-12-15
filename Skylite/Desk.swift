@@ -79,7 +79,7 @@ enum Desk {
             let on = verb == "fullscreen"
             set(w.element, "AXFullScreen", on)
             try await confirm("\(w.name) would not change full screen") { full() == on }
-        default: throw ModelError("window can't “\(verb)”")
+        default: throw ModelError("text must be one of minimize, restore, close, front, fullscreen, exit fullscreen")
         }
     }
 

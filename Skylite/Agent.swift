@@ -65,6 +65,8 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
     private var turns: [Turn] = []  // Earlier requests, in memory only
     private var before: Shot?
     private var windows: [String] = []
+    private var seen: [Control] = []
+    private var warned = false  // Told once that it is repeating itself
     private var current: Task<Ending?, Error>?
     private var first: Shot?   // The screen when the task began
     private var checking = false            // Acting is over, only the last look is left
@@ -201,6 +203,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         task = pinned(text, to: world.name())
         (steps, history, before, resumedAt) = ([], [], nil, 0)
         (first, doubts, checking, upNext) = (nil, 0, false, nil)
+        (warned, seen) = (false, [])
         (takenOver, clicks, keys) = (false, 0, 0)
         (corrections, restated, acted, rethink, asking) = ([], nil, false, true, false)
         running = true
@@ -242,7 +245,10 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
                 task = pinned(full, to: world.name())
                 (restated, history, before, rethink) = (nil, [], nil, true)
             }
-            for c in corrections { history.append("User corrected you: “\(c)”") }
+            for c in corrections {  // What they said last is the task now. The old request only explains it.
+                history.append("User corrected you: “\(c)”")
+                task = "\(c) (said to correct or change this earlier request, which no longer stands as it was: “\(task.components(separatedBy: " (said to correct").first ?? task)”)"
+            }
             if !corrections.isEmpty { (corrections, rethink, resumedAt) = ([], true, steps.count) }
             let t = Task { try await step(n) }
             current = t
@@ -265,12 +271,12 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
 
         let shot = try await world.capture(width: width)
         let now = world.names(at: nil)
-        if let before, !history.isEmpty, history.last?.contains("Checked the screen:") != true {
-            let change = Windows.change(from: windows, to: now)
+        let controls = await world.controls()
+        if let before, !history.isEmpty, history.last?.contains("Checked the screen:") != true, history.last?.hasPrefix("You are repeating") != true {
+            let change = Windows.change(from: windows, to: now) + (windows.first == now.first ? Control.change(from: seen, to: controls) : "")
             history[history.count - 1] += shot.differs(from: before) || !change.isEmpty ? " (screen changed\(change))" : " (no visible change)"
         }
-        windows = now
-        let controls = await world.controls()
+        (windows, seen) = (now, controls)
         let minimized = await world.minimized()
         let previous = before ?? first ?? shot
         before = shot
@@ -359,7 +365,9 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
 
         // Three of the last six steps being the same one means it is going in circles.
         if a.action != .scroll, steps.dropFirst(resumedAt).suffix(6).filter({ $0.action.resembles(a) }).count >= 3 {
-            return Ending(text: "I'm going in circles, so I stopped.", finished: false)
+            if warned { return Ending(text: "I'm going in circles, so I stopped.", finished: false) }
+            (warned, rethink, resumedAt) = (true, true, steps.count)
+            history.append("You are repeating yourself and it isn't working. Do something different: another control, a shortcut, a menu, or scroll.")
         }
         try await Task.sleep(for: .milliseconds(settle))
         return nil

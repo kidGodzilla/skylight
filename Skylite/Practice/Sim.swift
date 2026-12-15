@@ -102,7 +102,7 @@ struct El {
             case "restore", "front": raise(w)
             case "close": w.close()
             case "fullscreen", "exit fullscreen": break
-            default: throw ModelError("window can't “\(verb)”")
+            default: throw ModelError("text must be one of minimize, restore, close, front, fullscreen, exit fullscreen")
             }
         case .wait: try await Task.sleep(for: .milliseconds(500))
         case .ask, .done: break
