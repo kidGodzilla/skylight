@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import ServiceManagement
 import SwiftUI
 
 /// Where the notch is on the main display, the one the agent acts on.
@@ -164,7 +165,13 @@ final class Choice: NSMenuItem {
         if agent.running { add("Stop Task") { [weak self] in self?.agent.stop("Stopped") } }
         m.addItem(.separator())
         if agent.running || !agent.steps.isEmpty { add("Show Steps") { [weak self] in self?.reveal(.steps) } }
+        add("Open Demo Apps") { [weak self] in self?.agent.show(Note(Companion.open() ? Companion.hint : "The demo apps are missing. Install Skylight again.")) }
         add("Settings") { [weak self] in self?.reveal(.settings) }
+        add("Open at Login") {
+            let s = SMAppService.mainApp
+            do { if s.status == .enabled { try s.unregister() } else { try s.register() } } catch { NSLog("Open at login: \(error)") }
+        }
+        m.items.last?.state = SMAppService.mainApp.status == .enabled ? .on : .off
         m.addItem(.separator())
         add("Quit Skylight", "q") { NSApp.terminate(nil) }
         return m

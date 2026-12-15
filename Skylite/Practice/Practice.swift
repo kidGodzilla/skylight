@@ -53,6 +53,13 @@ import AppKit
     static func run(_ args: [String]) async {
         func option(_ n: String) -> String? { args.firstIndex(of: n).flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil } }
         let only = option("--practice").flatMap { $0.hasPrefix("--") ? nil : $0.split(separator: ",").map(String.init) }
+        if only == ["download"] { return await download() }
+        if args.contains("--own-engine") {  // The copy of the model server this app would start itself
+            let engine = Engine(alone: true), start = Date()
+            engine.start()
+            do { try await engine.waitUntilReady() } catch { return print("ENGINE FAILED \(error.localizedDescription)") }
+            print("ENGINE READY \(Engine.base) in \(String(format: "%.1f", Date().timeIntervalSince(start)))s with \(Engine.tool?.path ?? "")")
+        }
         if only == ["hearing"] { return await hearing() }
         let rounds = Int(option("--repeat") ?? "") ?? 1, out = option("--out")
         let awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .latencyCritical], reason: "Practice")  // No App Nap
@@ -127,6 +134,31 @@ import AppKit
         times.sort()
         print("\(name) \(right)/\(cases.count)  median \(String(format: "%.2f", times[times.count / 2]))s  slowest \(String(format: "%.2f", times.last!))s")
         }
+    }
+
+    /// Walks the model download through pausing, resuming and starting. Meant for a stand-in tool and an empty home folder.
+    private static func download() async {
+        guard ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"] != nil else { return print("Set CFFIXED_USER_HOME to an empty folder first") }
+        let engine = Engine(alone: true)
+        func until(_ seconds: Double, _ ok: (Engine.State) -> Bool) async -> Bool {
+            let start = Date()
+            while !ok(engine.state) { if Date().timeIntervalSince(start) > seconds { return false }; try? await Task.sleep(for: .milliseconds(50)) }
+            return true
+        }
+        func say(_ what: String, _ ok: Bool) { print(ok ? "PASS" : "FAIL", what, "|", engine.state) }
+        let moving: (Engine.State) -> Bool = { if case .downloading(let d, _, let r) = $0 { d > 0 && r > 0 } else { false } }
+        let failed: (Engine.State) -> Bool = { if case .failed = $0 { true } else { false } }
+        engine.start(); say("nothing here yet", await until(5) { $0 == .missing })
+        engine.download(); say("progress shows", await until(10, moving))
+        engine.pause(); say("pause", engine.state == .missing)
+        let kept = Engine.pack.onDisk
+        say("kept \(kept / 1_000_000) MB and would resume the same size", kept > 0 && Pack.best() == Engine.pack)
+        engine.download(); say("a dropped connection is explained", await until(20, failed))
+        engine.retry(); say("try again finishes and starts", await until(40) { $0 == .ready })
+        _ = await until(1) { $0 == .missing }
+        let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/pkill"); p.arguments = ["-P", "\(ProcessInfo.processInfo.processIdentifier)"]
+        try? p.run(); say("notices a crash", await until(5) { $0 != .ready }); say("restarts by itself", await until(20) { $0 == .ready })
+        engine.stop(); say("stops", engine.state == .idle)
     }
 
     private struct Outcome { var pass: Bool, lied: Bool, seconds: Double, steps: [Double], said: String, log: [String], frames: [Data] }

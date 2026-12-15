@@ -12,6 +12,9 @@ import FluidAudio
     @Published private(set) var control = Permission.needed
     @Published private(set) var microphone = Permission.needed
     @Published private(set) var model = Engine.State.idle
+    @Published private(set) var pack = Pack.all[0]               // The size chosen for this Mac
+    @Published private(set) var packOnDisk = false               // Already here in full
+    @Published private(set) var packStarted: Int64 = 0           // Bytes here from an unfinished download
     @Published private(set) var speech = 0.0                     // Speech model, 0 to 1
     @Published private(set) var speechProblem: String?
     @Published private(set) var words = ""                       // Live words in the voice step
@@ -39,7 +42,7 @@ import FluidAudio
     /// Something it can't work without is gone, such as a permission turned off later.
     static var needed: Bool {
         !finished || !CGPreflightScreenCaptureAccess() || !AXIsProcessTrusted() || AVCaptureDevice.authorizationStatus(for: .audio) != .authorized
-            || !AsrModels.modelsExist(at: AsrModels.defaultCacheDirectory(for: .v2), version: .v2)
+            || Pack.best()?.downloaded != true || !AsrModels.modelsExist(at: AsrModels.defaultCacheDirectory(for: .v2), version: .v2)
     }
 
     init(engine: Engine = .shared) {
@@ -54,9 +57,10 @@ import FluidAudio
 
     /// Made-up state, for pictures of every step. Touches nothing.
     init(fake step: Step, screen: Permission = .needed, control: Permission = .needed, microphone: Permission = .needed, model: Engine.State = .idle, speech: Double = 0,
-         words: String = "", heard: Bool = false, blocker: String? = nil, caution: String? = nil, needsMove: Bool = false) {
+         pack: Pack = Pack.all[0], packOnDisk: Bool = false, packStarted: Int64 = 0, words: String = "", heard: Bool = false, blocker: String? = nil, caution: String? = nil, needsMove: Bool = false) {
         (fake, engine) = (true, Engine())
         (self.step, self.screen, self.control, self.microphone, self.model, self.speech) = (step, screen, control, microphone, model, speech)
+        (self.pack, self.packOnDisk, self.packStarted) = (pack, packOnDisk, packStarted)
         (self.words, self.heard, self.blocker, self.caution, self.needsMove) = (words, heard, blocker, caution, needsMove)
     }
 
@@ -68,12 +72,26 @@ import FluidAudio
     }
 
     private func checkMac() {
-        let memory = Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824
+        let memory = Pack.installedMemory
+        guard ProcessInfo.processInfo.isOperatingSystemAtLeast(.init(majorVersion: 26, minorVersion: 2, patchVersion: 0)) else { blocker = "Skylight needs macOS 26.2 or later."; return }
+        guard let best = Pack.best() else { blocker = "Skylight needs 24 GB of memory. This Mac has \(memory) GB."; return }
+        use(best)
         let free = (try? FileManager.default.homeDirectoryForCurrentUser.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage ?? .max
-        let need = Engine.downloaded ? 0 : max(0, Engine.size - Engine.onDisk()) + 3_000_000_000
-        if memory < 31 { blocker = "Skylight needs 32 GB of memory. This Mac has \(Int(memory.rounded())) GB." }
-        else if free < need { blocker = "Skylight needs \(need / 1_000_000_000) GB of free space. This Mac has \(free / 1_000_000_000) GB." }
-        else if memory < 47 { caution = "The model uses about 22 GB of memory. Close big apps while you use it." }
+        let need = packOnDisk ? 0 : max(0, pack.bytes - packStarted) + 3_000_000_000
+        if free < need { blocker = "Skylight needs \(need / 1_000_000_000) GB of free space. This Mac has \(free / 1_000_000_000) GB." }
+        else if memory < 48 { caution = "The model uses most of this Mac's memory. Close big apps while you use it." }
+    }
+
+    /// Sizes this Mac has the memory for, best first.
+    var packs: [Pack] { Pack.all.filter(\.fits) }
+
+    private func use(_ p: Pack) { (pack, packOnDisk) = (p, p.downloaded); packStarted = packOnDisk ? 0 : p.onDisk }
+
+    /// Before downloading only.
+    func choose(_ p: Pack) {
+        guard !fake, model == .missing else { return }
+        use(p)
+        engine.choose(p)
     }
 
     private func look() {
@@ -174,7 +192,7 @@ import FluidAudio
 
     /// On reaching the step: load what is already here. Downloading waits for a click.
     private func arrive() {
-        if Engine.downloaded { engine.start() } else if engine.state == .idle { engine.start() }  // Reports .missing, or finds a running server
+        if engine.state == .idle { engine.start() }  // Loads it if it is here, reports .missing, or finds a running server
         if AsrModels.modelsExist(at: AsrModels.defaultCacheDirectory(for: .v2), version: .v2) { getSpeech() }
     }
 

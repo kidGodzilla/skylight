@@ -98,8 +98,8 @@ struct Turn {
 
 /// One screenshot in, one action out.
 struct Model {
-    var url = URL(string: "http://localhost:12345/v1/chat/completions")!
-    var name = "beamster/Qwen4-35B-A3B-Sushi-STQ-4bpw"
+    var url = Engine.base.appendingPathComponent("v1/chat/completions")
+    var name = Engine.pack.repo
     var effort = "off"
 
     static let system = """

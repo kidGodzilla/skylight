@@ -1,6 +1,61 @@
 import AppKit
 import FluidAudio
 
+/// One size of the vision model. All three see images; smaller ones need less memory and make more mistakes.
+struct Pack: Equatable, Identifiable {
+    var name: String       // In plain words
+    var repo: String
+    var bytes: Int64       // Download
+    var memory: Int        // GB a Mac needs
+    var id: String { repo }
+
+    static let all = [
+        Pack(name: "Full", repo: "beamster/Qwen4-35B-A3B-Sushi-STQ-4bpw", bytes: 61_000_000_000, memory: 32),
+        Pack(name: "Compact", repo: "beamster/Qwen4-35B-A3B-Sushi-STQ-3bpw", bytes: 57_000_000_000, memory: 24),
+        Pack(name: "Smallest", repo: "beamster/Qwen4-35B-A3B-Sushi-STQ-2.25bpw", bytes: 54_000_000_000, memory: 24),
+    ]
+    static let installedMemory = Int((Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824).rounded())
+    var fits: Bool { memory <= Self.installedMemory }
+    static var recommended: Pack? { all.first(where: \.fits) }
+
+    /// What is already on this Mac wins: a finished copy, then a half-finished one, then the best that fits.
+    static func best() -> Pack? {
+        let ok = all.filter(\.fits)
+        return ok.first(where: \.downloaded) ?? ok.max { $0.onDisk < $1.onDisk }.flatMap { $0.onDisk > 0 ? $0 : nil } ?? recommended
+    }
+
+    /// sushi's own folder, plus the one chosen in its settings, so nothing is downloaded twice.
+    private static var roots: [URL] {
+        let home = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".sushi")
+        var list = [home.appendingPathComponent("models")]
+        if let d = try? Data(contentsOf: home.appendingPathComponent("model-settings.json")), let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+           let dir = (j["server"] as? [String: Any])?["models_dir"] as? String, !dir.isEmpty { list.append(URL(fileURLWithPath: (dir as NSString).expandingTildeInPath)) }
+        return list
+    }
+    private var folders: [URL] { Self.roots.map { $0.appendingPathComponent(repo) } }
+    var folder: URL { folders.first(where: Self.complete) ?? folders[0] }
+    var downloaded: Bool { folders.contains(where: Self.complete) }
+
+    /// Every file in sushi's list is there at its full size.
+    private static func complete(_ folder: URL) -> Bool {
+        struct List: Decodable { struct File: Decodable { var path: String; var size: Int64 }; var files: [File] }
+        let fm = FileManager.default
+        guard !fm.fileExists(atPath: folder.appendingPathComponent(".pull-incomplete").path),
+              let d = try? Data(contentsOf: folder.appendingPathComponent(".sushi-pull.json")), let list = try? JSONDecoder().decode(List.self, from: d), !list.files.isEmpty else { return false }
+        return list.files.allSatisfy { f in
+            (try? fm.attributesOfItem(atPath: folder.appendingPathComponent(f.path).resolvingSymlinksInPath().path)[.size] as? Int64) == f.size
+        }
+    }
+
+    /// Space it takes now, finished or not.
+    var onDisk: Int64 {
+        guard let all = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.fileAllocatedSizeKey]) else { return 0 }
+        var sum: Int64 = 0
+        for case let u as URL in all { sum += Int64((try? u.resourceValues(forKeys: [.fileAllocatedSizeKey]))?.fileAllocatedSize ?? 0) }
+        return sum
+    }
+}
+
 /// Downloads, starts and stops the vision model, so nobody needs Terminal.
 /// A server that already has the model ready on the usual port is used as it is and never stopped.
 @MainActor final class Engine: ObservableObject {
@@ -12,35 +67,32 @@ import FluidAudio
     }
 
     static let shared = Engine()
-    nonisolated static let model = "beamster/Qwen4-35B-A3B-Sushi-STQ-4bpw"
-    nonisolated static let size: Int64 = 61_021_868_664
+    /// The size in use. Changes only before the model starts.
+    nonisolated(unsafe) private(set) static var pack = Pack.all[0]
     /// Where the model answers. Set once, before anything asks.
     nonisolated(unsafe) static var base = URL(string: "http://localhost:12345")!
 
     @Published private(set) var state = State.idle
+    private var picked = false
     private var server: Process?, puller: Process?
     private var work: Task<Void, Never>?
     private var tries = 0
     private let ownPort: Int
 
-    init(ownPort: Int = 12399) { self.ownPort = ownPort }
+    private let alone: Bool  // Don't look for a server someone else started
 
-    nonisolated static var folder: URL { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".sushi/models/\(model)") }
+    init(ownPort: Int = 12399, alone: Bool = false) { (self.ownPort, self.alone) = (ownPort, alone) }
 
     /// The copy inside the app, or Homebrew's when running from Xcode.
     nonisolated static var tool: URL? {
-        [Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/sushi/sushi"), URL(fileURLWithPath: "/opt/homebrew/opt/sushi/libexec/sushi")]
+        [Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/sushi/sushi"), URL(fileURLWithPath: "/opt/homebrew/opt/sushi/libexec/sushi")]
             .first { FileManager.default.isExecutableFile(atPath: $0.path) }
     }
 
-    /// Every file in the list is there at its full size.
-    nonisolated static var downloaded: Bool {
-        struct List: Decodable { struct File: Decodable { var path: String; var size: Int64 }; var files: [File] }
-        guard let d = try? Data(contentsOf: folder.appendingPathComponent(".sushi-pull.json")), let list = try? JSONDecoder().decode(List.self, from: d), !list.files.isEmpty else { return false }
-        return list.files.allSatisfy { f in
-            let path = folder.appendingPathComponent(f.path).resolvingSymlinksInPath().path
-            return (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int64) == f.size
-        }
+    func choose(_ p: Pack) {
+        guard work == nil, puller == nil, state != .ready, state != .starting else { return }
+        (Self.pack, picked, state) = (p, true, .idle)
+        start()
     }
 
     var isReady: Bool { state == .ready }
@@ -58,17 +110,22 @@ import FluidAudio
         guard work == nil, state != .ready else { return }
         work = Task {
             defer { work = nil }
-            if await Self.answers(URL(string: "http://localhost:12345")!) {
-                Self.base = URL(string: "http://localhost:12345")!
+            if !alone, let running = await Self.answers(URL(string: "http://localhost:12345")!) {
+                (Self.base, Self.pack) = (URL(string: "http://localhost:12345")!, running)
                 return state = .ready
             }
-            guard await Task.detached(operation: { Self.downloaded }).value else { return state = .missing }
+            if !picked {
+                if let best = await Task.detached(operation: { Pack.best() }).value { Self.pack = best }
+                picked = true
+            }
+            let pack = Self.pack
+            guard await Task.detached(operation: { pack.downloaded }).value else { return state = .missing }
             guard let tool = Self.tool else { return state = .failed("Part of Skylight is missing. Install it again.") }
             state = .starting
             let base = URL(string: "http://127.0.0.1:\(ownPort)")!
             let p = Process(), errors = Pipe(), tail = Tail()
             p.executableURL = tool
-            p.arguments = ["serve", "--model", Self.folder.path, "--mtp", "--kv-quant", "8", "--ctx-size", "32768", "--max-concurrent", "1",
+            p.arguments = ["serve", "--model", pack.folder.path, "--mtp", "--kv-quant", "8", "--ctx-size", "32768", "--max-concurrent", "1",
                            "--prefix-cache-disk", "0", "--prefix-cache-mem", "4GB", "--host", "127.0.0.1", "--port", "\(ownPort)",
                            "--parent-pid", "\(ProcessInfo.processInfo.processIdentifier)"]
             p.standardOutput = FileHandle.nullDevice
@@ -78,7 +135,7 @@ import FluidAudio
             server = p
             let begun = Date()
             while !Task.isCancelled {
-                if await Self.answers(base) { break }
+                if await Self.answers(base) == pack { break }
                 if !p.isRunning { return state = .failed("The model stopped while starting. \(tail.last)") }
                 if Date().timeIntervalSince(begun) > 300 { p.terminate(); return state = .failed("The model took too long to start.") }
                 try? await Task.sleep(for: .milliseconds(300))
@@ -107,13 +164,14 @@ import FluidAudio
         state = .idle
     }
 
-    func retry() { tries = 0; if case .failed = state { state = .idle }; Self.downloaded ? start() : download() }
+    func retry() { tries = 0; if case .failed = state { state = .idle }; Self.pack.downloaded ? start() : download() }
 
-    private nonisolated static func answers(_ base: URL) async -> Bool {
+    private nonisolated static func answers(_ base: URL) async -> Pack? {
         var r = URLRequest(url: base.appendingPathComponent("v1/models"), timeoutInterval: 2)
         r.cachePolicy = .reloadIgnoringLocalCacheData
-        guard let (d, _) = try? await URLSession.shared.data(for: r), let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return false }
-        return (j["data"] as? [[String: Any]] ?? []).contains { $0["id"] as? String == model && $0["state"] as? String == "ready" }
+        guard let (d, _) = try? await URLSession.shared.data(for: r), let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return nil }
+        let ready = (j["data"] as? [[String: Any]] ?? []).filter { $0["state"] as? String == "ready" }.compactMap { $0["id"] as? String }
+        return Pack.all.first { ready.contains($0.repo) }
     }
 
     // MARK: Downloading
@@ -122,23 +180,25 @@ import FluidAudio
     func download() {
         guard work == nil, puller == nil else { return }
         guard let tool = Self.tool else { return state = .failed("Part of Skylight is missing. Install it again.") }
-        state = .downloading(done: 0, total: Self.size, perSecond: 0)
+        let pack = Self.pack
+        picked = true
+        state = .downloading(done: 0, total: pack.bytes, perSecond: 0)
         work = Task {
             let p = Process(), out = Pipe(), tail = Tail()
             p.executableURL = tool
-            p.arguments = ["pull", Self.model]
+            p.arguments = ["pull", pack.repo]
             (p.standardOutput, p.standardError) = (out, out)
             out.fileHandleForReading.readabilityHandler = { tail.add($0.availableData) }
             do { try p.run() } catch { work = nil; return state = .failed("The download couldn't start: \(error.localizedDescription)") }
             puller = p
             var marks: [(Date, Int64)] = []
             while p.isRunning, !Task.isCancelled {
-                let done = await Task.detached { Self.onDisk() }.value
+                let done = await Task.detached { pack.onDisk }.value
                 marks.append((Date(), done))
                 if marks.count > 20 { marks.removeFirst() }
                 let span = marks.last!.0.timeIntervalSince(marks[0].0)
                 if p.isRunning, !Task.isCancelled {
-                    state = .downloading(done: min(done, Self.size), total: Self.size, perSecond: span > 1 ? max(0, Double(done - marks[0].1) / span) : 0)
+                    state = .downloading(done: min(done, pack.bytes), total: pack.bytes, perSecond: span > 1 ? max(0, Double(done - marks[0].1) / span) : 0)
                 }
                 try? await Task.sleep(for: .seconds(1))
             }
@@ -146,7 +206,7 @@ import FluidAudio
             if mine { puller = nil }
             work = nil
             guard mine, !Task.isCancelled else { return }
-            if await Task.detached(operation: { Self.downloaded }).value { start() }
+            if await Task.detached(operation: { pack.downloaded }).value { start() }
             else { state = .failed("The download stopped. \(tail.last)") }
         }
     }
@@ -157,13 +217,6 @@ import FluidAudio
         puller?.terminate()
         puller = nil
         state = .missing
-    }
-
-    nonisolated static func onDisk() -> Int64 {
-        guard let all = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.fileAllocatedSizeKey]) else { return 0 }
-        var sum: Int64 = 0
-        for case let u as URL in all { sum += Int64((try? u.resourceValues(forKeys: [.fileAllocatedSizeKey]))?.fileAllocatedSize ?? 0) }
-        return sum
     }
 
     /// The last readable line a tool printed.

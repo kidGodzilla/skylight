@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 struct Step: Identifiable {
@@ -29,12 +30,14 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
             guard !demo else { return }
             UserDefaults.standard.set(listening, forKey: "listening")
             listening ? ears.start() : ears.stop()
-            if !listening { loading = false; if !typing { input = "" } }
+            if !listening { earsLoading = false; if !typing { input = "" } }
         }
     }
     @Published var phase = Phase.idle
     @Published private(set) var ignored = false  // Just heard something that wasn't for it
-    @Published private(set) var loading = false  // The speech model is on its way
+    @Published private var earsLoading = false
+    @Published private var modelLoading = false
+    var loading: Bool { earsLoading || modelLoading }  // A model is on its way
     @Published var aim: CGPoint?   // Where the next click lands, top-left based
     @Published var caption = ""    // The current step, in words
     @Published private(set) var notes: [Note] = []
@@ -118,14 +121,20 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         ears.onUtterance = { [weak self] in if self?.typing == false { self?.hear($0, whole: $1) } }
         ears.canExtend = { [weak self] in self?.canExtend ?? false }
         ears.onStatus = { [weak self] in
-            self?.loading = $0 != "Listening"
+            self?.earsLoading = $0 != "Listening"
             if self?.running == false { self?.status = $0 }
         }
         ears.onError = { [weak self] in self?.listening = false; self?.status = $0; self?.phase = .error }
         if UserDefaults.standard.bool(forKey: "listening") { DispatchQueue.main.async { self.listening = true } }
         mouth.onPlaying = { [weak self] in self?.speaking = $0 }  // Don't transcribe ourselves.
+        Engine.shared.$state.sink { [weak self] s in
+            guard let self else { return }
+            modelLoading = s != .ready
+            if case .failed(let why) = s, !running { (status, phase) = (why, .error) }
+        }.store(in: &bag)
         watchUser()
     }
+    private var bag: Set<AnyCancellable> = []
 
     var median: Double? {
         let t = steps.map(\.total).sorted()
@@ -152,6 +161,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         judge = Task {
             await earlier?.value
             // The start of this sentence was ignored on its own, so judge all of it.
+            if !practice { try? await Engine.shared.waitUntilReady() }
             let words = whole != nil && !running ? whole! : text
             overheard.removeAll { Date().timeIntervalSince($0.at) > 120 }
             let ours = (try? await Model(effort: "off").isForUs(words, doing: running ? task : nil, question: waiting ? status : nil, earlier: turns, overheard: overheard.suffix(6).map(\.text))) ?? true
@@ -279,6 +289,11 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
     }
 
     private func loop() async throws -> Ending {
+        if !practice, !Engine.shared.isReady {
+            status = "Getting ready…"
+            try await Engine.shared.waitUntilReady()
+            status = latest
+        }
         try await world.prepare()
         for n in 1...maxSteps {
             if takenOver { try await waitForUser() }

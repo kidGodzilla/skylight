@@ -15,7 +15,9 @@ export const say = text => {
   timer = setTimeout(() => t.textContent = '', 2600)
 }
 export const copyPicture = async (canvas, name) => {
-  save('clip', { name, url: canvas.toDataURL('image/png') })
+  const url = canvas.toDataURL('image/png')
+  save('clip', { name, url })
+  window.webkit?.messageHandlers?.copy?.postMessage(url)  // Inside Skylight Demo
   try {
     const blob = await new Promise(done => canvas.toBlob(done))
     await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
