@@ -14,6 +14,9 @@ import AppKit
     static let all: [Drill] = [
         Drill(name: "minimize-background", say: ["Minimize Xcode."]) { s, _ in s.xcode.minimized && s.visible.count == 4 },
         Drill(name: "minimize-all", say: ["Minimize all the windows."]) { s, _ in s.visible.isEmpty && s.apps.filter(\.minimized).count == 5 },
+        Drill(name: "maximize", say: ["Maximize Mail."]) { s, _ in s.mail.big && s.mail.open && !s.mail.minimized },
+        Drill(name: "maximize-back", front: "Notes", say: ["Can you maximize Safari?"]) { s, _ in s.safari.big && s.visible.first === s.safari },
+        Drill(name: "maximize-then-restore", say: ["Maximize Mail.", "Put it back how it was."]) { s, _ in !s.mail.big && s.mail.open && !s.mail.minimized && s.visible.count == 5 },
         Drill(name: "drafts", front: "Notes", say: ["Go to my drafts folder in Mail."]) { s, _ in s.mail.folder == "Drafts" },
         Drill(name: "misheard", say: ["Go to my draft solder."]) { s, _ in s.mail.folder == "Drafts" },
         Drill(name: "open-then-archive", say: ["Open the email from Sam Ortiz.", "Now archive it."]) { s, _ in s.mail.messages.filter { $0.folder == "Archive" }.map(\.from) == ["Sam Ortiz"] },
@@ -171,6 +174,7 @@ import AppKit
         }
         d.setup(sim)
         let agent = Agent(world: sim)
+        if let i = CommandLine.arguments.firstIndex(of: "--effort"), CommandLine.arguments.indices.contains(i + 1) { agent.effort = CommandLine.arguments[i + 1] }
         var answers = d.answers, said = "", log: [String] = [], steps: [Double] = [], finished = true
         if let i = d.interrupt { sim.afterAction = { if $0 == i.after { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { agent.hear(i.text) } } } }
         let start = Date()

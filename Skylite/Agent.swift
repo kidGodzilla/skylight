@@ -72,6 +72,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
     private var windows: [String] = []
     private var seen: [Control] = []
     private var noted = 0      // How much of the history has its result written down
+    private var loops = Loops()
     private var warned = false  // Told once that it is repeating itself
     private var current: Task<Ending?, Error>?
     private var first: Shot?   // The screen when the task began
@@ -255,6 +256,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         (steps, history, before, resumedAt) = ([], [], nil, 0)
         (first, doubts, checking, upNext) = (nil, 0, false, nil)
         (warned, seen, noted) = (false, [], 0)
+        loops = Loops()
         (takenOver, clicks, keys) = (false, 0, 0)
         (corrections, restated, acted, rethink, asking) = ([], nil, false, true, false)
         running = true
@@ -340,8 +342,15 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         let controls = await world.controls()
         if let before, history.count > noted, history.last?.contains("Checked the screen:") != true, history.last?.hasPrefix("You are repeating") != true {
             let change = Windows.change(from: windows, to: now) + (windows.first == now.first ? Control.change(from: seen, to: controls) : "")
-            history[history.count - 1] += shot.differs(from: before) || !change.isEmpty ? " (screen changed\(change))" : Self.quiet(steps.last) ?? " (no visible change)"
+            history[history.count - 1] += shot.differs(from: before) || !change.isEmpty ? " (screen changed\(change))" : Self.quiet(steps.last) ?? (history.last?.contains("confirmed by macOS: it") == true ? "" : " (no visible change)")
         }
+        // The same step making the same change again means something in between undid it.
+        let state = controls.isEmpty ? "" : (now + controls.map { "\($0.role)|\($0.label)|\($0.value)|\($0.frame.integral)" }).joined(separator: "\n")
+        let again = history.count > noted || steps.isEmpty ? loops.see(state, after: steps.last.map { "\($0.action.action) \($0.action.text ?? "")" } ?? "") : 0
+        if again == 2 {
+            rethink = true
+            history.append("You have now made this same change twice, so you are doing and undoing it. If the screen is how the Task wants it, you are done. Otherwise try another way.")
+        } else if again > 2 { return Ending(text: "I kept doing and undoing the same thing, so I stopped.", finished: false) }
         noted = history.count  // A step taken again after an interruption is not described twice.
         (windows, seen) = (now, controls)
         let minimized = await world.minimized()
@@ -422,27 +431,28 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         t = Date()
         let place = (try? Hands.point(a)).map { " in \(world.name(at: $0))" } ?? ""
         history.append("\(n). \(a.summary)\(place)")
+        var note: String?
         do {
             if needsClick {
                 var click = a
                 (click.action, click.text) = (.click, nil)
-                try await world.perform(click)
+                _ = try await world.perform(click)
                 try await Task.sleep(for: .milliseconds(120))
             }
             var move = a
             if a.action == .fill {
                 (move.action, move.text) = (.key, "cmd+a")
-                try await world.perform(move)
+                _ = try await world.perform(move)
                 (move.action, move.text) = (a.text?.isEmpty == false ? .type : .key, a.text?.isEmpty == false ? a.text : "delete")
             }
-            try await world.perform(move)
+            note = try await world.perform(move)
         } catch {
             history[history.count - 1] += Task.isCancelled ? " (interrupted)" : " (failed: \(error.localizedDescription))"
             try Task.checkCancellation()
             guard error is ModelError else { throw error }
             rethink = true  // Tell the model and let it find another way.
         }
-        if a.action == .window, a.text != "close", history.last?.contains("(failed") == false { history[history.count - 1] += " (confirmed by macOS)" }
+        if a.action == .window, a.text != "close", history.last?.contains("(failed") == false { history[history.count - 1] += " (confirmed by macOS\(note.map { ": " + $0 } ?? ""))" }
         step.act = lap()
         steps.append(step)
 

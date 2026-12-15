@@ -108,8 +108,8 @@ struct Model {
     Otherwise x,y (0-1000 of image width/height). fill: puts text in a field, replacing what was there, in one step; give the field's id. Best for any field or form: no click or select-all first. \
     type: text is added where the cursor is; give the id of a field to put the cursor there first. \
     key: text like "cmd+l" or "return"; this is a Mac, so if the user says "control w" or "ctrl c" they mean cmd, except in a terminal. scroll: x,y and text "up" or "down". open_app: text is the app name, always required. \
-    window: controls a whole window directly; target is its name from the list of windows, text is always required: one of "minimize", "restore", \
-    "close", "front", "fullscreen", "exit fullscreen". Always use it for these instead of clicking a window's buttons or pressing keys. \
+    window: controls a whole window directly; target is its name from the list of windows, text is always required: one of "minimize", "maximize" (as big as it goes; also for "make it bigger" or "fill the screen"), \
+    "restore" (undoes minimize or maximize), "close", "front", "fullscreen" (only if they say full screen), "exit fullscreen". Always use it for these instead of clicking a window's buttons or pressing keys. \
     Tabs are not windows. key and type only reach the front window: if the task is about another app, bring its window to the front first. \
     wait: the screen is still loading. ask: only if you can't continue without the user's answer, the request names one thing but two on screen fit it equally well, or the Task breaks off mid-sentence; say = the question, under 10 words. \
     done: the task is finished or impossible; say = one short sentence for the user naming the result ("Design review is now at 3:30"), never just "Done".
@@ -205,7 +205,7 @@ struct Model {
     private static let checker = """
     You check another agent's work on a Mac. Doubt it: it often says a task is finished when a click missed or did nothing. \
     You see three screens: when the task began, just before the last step, and now. Judge by what the screens show, not by what the steps or the agent claim. \
-    Trust only facts about windows appearing or leaving, or being confirmed by macOS, marked in the steps, and what the user says they did or want.
+    Trust only facts about windows appearing or leaving, or what is marked "confirmed by macOS" in the steps (a window confirmed maximized or full screen is, however it looks), and what the user says they did or want.
     evidence: what in the new screen proves each part of the task happened, or what contradicts it. Name what you see. \
     missing: what is still not done, or "nothing". \
     committed: true if any step clicked or pressed something that sends, posts, submits, orders or pays, whether or not it seems to have worked. \

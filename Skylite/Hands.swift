@@ -12,7 +12,7 @@ enum Hands {
         return CGPoint(x: b.minX + Double(x) / 1000 * b.width, y: b.minY + Double(y) / 1000 * b.height)
     }
 
-    static func perform(_ a: Action) async throws {
+    static func perform(_ a: Action) async throws -> String? {
         switch a.action {
         case .click: try await click(try point(a))
         case .double_click: try await click(try point(a), count: 2)
@@ -32,10 +32,11 @@ enum Hands {
                 do { try p.run() } catch { p.terminationHandler = nil; c.resume(throwing: error) }
             }
             if code != 0 { throw ModelError("no app called “\(a.text ?? "")” is installed on this Mac") }
-        case .window: try await Desk.perform(a.text ?? "", on: a.target)
+        case .window: return try await Desk.perform(a.text ?? "", on: a.target)
         case .wait: try await Task.sleep(for: .milliseconds(500))
         case .fill, .ask, .done: break  // The agent splits fill into a click, select all and typing
         }
+        return nil
     }
 
     private static func post(_ e: CGEvent?) {

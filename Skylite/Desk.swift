@@ -50,13 +50,16 @@ enum Desk {
     private static func plain(_ s: String) -> String { s.lowercased().filter { $0.isLetter || $0.isNumber } }
 
     /// Does it, then checks with macOS that it happened.
-    static func perform(_ verb: String, on target: String) async throws {
+    static func perform(_ verb: String, on target: String) async throws -> String? {
         let verb = verb.lowercased().trimmingCharacters(in: .whitespaces)
         guard let w = find(target, in: await items(), restoring: verb == "restore") else { throw ModelError("no window called “\(target)”") }
-        try await perform(verb, on: w)
+        return try await perform(verb, on: w)
     }
 
-    static func perform(_ verb: String, on w: Item) async throws {
+    /// Where windows were before they were maximized, so "restore" can put them back.
+    @MainActor private static var sizes: [(window: AXUIElement, frame: CGRect)] = []
+
+    @MainActor @discardableResult static func perform(_ verb: String, on w: Item) async throws -> String? {
         func full() -> Bool { read(w.element, "AXFullScreen") as? Bool ?? false }
         switch verb {
         case "minimize":
@@ -67,6 +70,30 @@ enum Desk {
             }
             set(w.element, kAXMinimizedAttribute, true)
             try await confirm("\(w.name) would not minimize") { read(w.element, kAXMinimizedAttribute) as? Bool == true }
+        case "maximize":
+            if full() { return "it already fills the screen" }
+            guard let old = frame(w.element) else { throw ModelError("\(w.name) can't be resized") }
+            let top = NSScreen.screens.first?.frame.maxY ?? 0
+            func flip(_ r: CGRect) -> CGRect { CGRect(x: r.minX, y: top - r.maxY, width: r.width, height: r.height) }  // Accessibility counts from the top
+            func shared(_ s: NSScreen) -> CGFloat { let i = flip(s.frame).intersection(old); return i.isNull ? 0 : i.width * i.height }
+            guard let screen = NSScreen.screens.max(by: { shared($0) < shared($1) }) else { throw ModelError("No main display") }
+            let room = flip(screen.visibleFrame)
+            func fills(_ r: CGRect) -> Bool { abs(r.width - room.width) < 24 && abs(r.height - room.height) < 24 }
+            _ = try await perform("front", on: w)
+            if fills(old) { return "it was already maximized" }
+            move(w.element, to: room)
+            try await until { frame(w.element).map(fills) ?? false }
+            if frame(w.element) == old, sizes.contains(where: { CFEqual($0.window, w.element) }) { return "it was already as big as this window goes" }
+            guard let new = frame(w.element), new != old else { throw ModelError("\(w.name) would not change size") }
+            sizes.removeAll { CFEqual($0.window, w.element) }
+            sizes.append((w.element, old))
+            return fills(new) ? "it is maximized now" : "it is as big as this window goes"
+        case "restore" where !w.minimized && sizes.contains { CFEqual($0.window, w.element) }:
+            let old = sizes.first { CFEqual($0.window, w.element) }!.frame
+            sizes.removeAll { CFEqual($0.window, w.element) }
+            move(w.element, to: old)
+            try await confirm("\(w.name) would not go back to its size") { frame(w.element).map { abs($0.width - old.width) < 24 && abs($0.height - old.height) < 24 } ?? false }
+            return "it is back to the size it was"
         case "restore", "front":
             set(w.element, kAXMinimizedAttribute, false)
             AXUIElementPerformAction(w.element, kAXRaiseAction as CFString)
@@ -77,10 +104,14 @@ enum Desk {
             AXUIElementPerformAction(button as! AXUIElement, kAXPressAction as CFString)  // It may ask about unsaved work, so look again.
         case "fullscreen", "exit fullscreen":
             let on = verb == "fullscreen"
+            if full() == on { return on ? "it was already full screen" : "it was already not full screen" }
             set(w.element, "AXFullScreen", on)
             try await confirm("\(w.name) would not change full screen") { full() == on }
-        default: throw ModelError("text must be one of minimize, restore, close, front, fullscreen, exit fullscreen")
+            try await Task.sleep(for: .milliseconds(900))  // The slide to its own space
+            return on ? "it is full screen now" : "it is no longer full screen"
+        default: throw ModelError("text must be one of minimize, maximize, restore, close, front, fullscreen, exit fullscreen")
         }
+        return nil
     }
 
     /// The first click on a window at the back often only brings it forward, and the button under it never hears about it. So bring it forward first.
@@ -115,6 +146,22 @@ enum Desk {
     private static func read(_ e: AXUIElement, _ name: String) -> CFTypeRef? {
         var v: CFTypeRef?
         return AXUIElementCopyAttributeValue(e, name as CFString, &v) == .success ? v : nil
+    }
+
+    private static func frame(_ e: AXUIElement) -> CGRect? {
+        var p = CGPoint.zero, s = CGSize.zero
+        guard let pv = read(e, kAXPositionAttribute), CFGetTypeID(pv) == AXValueGetTypeID(), AXValueGetValue(pv as! AXValue, .cgPoint, &p),
+              let sv = read(e, kAXSizeAttribute), CFGetTypeID(sv) == AXValueGetTypeID(), AXValueGetValue(sv as! AXValue, .cgSize, &s) else { return nil }
+        return CGRect(origin: p, size: s)
+    }
+
+    private static func move(_ e: AXUIElement, to r: CGRect) {
+        var p = r.origin, s = r.size
+        guard let pv = AXValueCreate(.cgPoint, &p), let sv = AXValueCreate(.cgSize, &s) else { return }
+        for _ in 0..<2 {  // macOS limits each change by the other, so the first round can fall short
+            AXUIElementSetAttributeValue(e, kAXPositionAttribute as CFString, pv)
+            AXUIElementSetAttributeValue(e, kAXSizeAttribute as CFString, sv)
+        }
     }
 
     private static func set(_ e: AXUIElement, _ name: String, _ value: Bool) {

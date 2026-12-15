@@ -19,6 +19,12 @@ struct El {
     var minimized = false, open = true
     var focus: String?
     weak var sim: Sim!
+    private var small: CGRect?
+    /// Full screen, or back to the size it was. The green button and a double-click on the title bar flip it, as on a real Mac.
+    var big: Bool {
+        get { small != nil }
+        set { if newValue, small == nil { small = frame; frame = CGRect(x: 0, y: 25, width: sim.size.width, height: sim.size.height - 25) } else if !newValue, let s = small { (frame, small) = (s, nil) } }
+    }
 
     init(_ app: String, _ frame: CGRect) { (self.app, self.frame) = (app, frame) }
     var name: String { title.isEmpty ? app : "\(app) “\(title)”" }
@@ -75,7 +81,8 @@ struct El {
         }
     }
 
-    func perform(_ a: Action) async throws {
+    func perform(_ a: Action) async throws -> String? {
+        var note: String?
         try await Task.sleep(for: .milliseconds(30))
         actions += 1
         func at() throws -> CGPoint {
@@ -106,16 +113,22 @@ struct El {
                     ?? all.first(where: { !$0.title.isEmpty && want.contains(plain($0.title)) }) else { throw ModelError("no window called “\(a.target)”") }
             switch verb {
             case "minimize": w.minimized = true
+            case "restore" where !w.minimized && w.big: w.big = false; note = "it is back to the size it was"
             case "restore", "front": raise(w)
+            case "maximize": note = w.big ? "it was already maximized" : "it is maximized now"; raise(w); w.big = true
             case "close": w.close()
-            case "fullscreen", "exit fullscreen": break
-            default: throw ModelError("text must be one of minimize, restore, close, front, fullscreen, exit fullscreen")
+            case "fullscreen", "exit fullscreen":
+                let on = verb == "fullscreen"
+                note = w.big == on ? on ? "it was already full screen" : "it was already not full screen" : on ? "it is full screen now" : "it is no longer full screen"
+                raise(w); w.big = on
+            default: throw ModelError("text must be one of minimize, maximize, restore, close, front, fullscreen, exit fullscreen")
             }
         case .wait: try await Task.sleep(for: .milliseconds(500))
         case .fill, .ask, .done: break  // The agent splits fill into a click, select all and typing
         }
         log.append(a.summary)
         afterAction?(actions)
+        return note
     }
 
     private func click(_ p: CGPoint, _ count: Int, _ right: Bool) {
@@ -125,9 +138,10 @@ struct El {
         raise(w)
         let q = CGPoint(x: p.x - w.frame.minX, y: p.y - w.frame.minY)
         for (i, x) in [20.0, 40, 60].enumerated() where hypot(q.x - x, q.y - 18) < 8 {
-            if i == 0 { w.close() } else if i == 1 { w.minimized = true }
+            if i == 0 { w.close() } else if i == 1 { w.minimized = true } else { w.big.toggle() }
             return
         }
+        if count == 2, q.y < 30 { return w.big.toggle() }
         w.tap(q, count: count, right: right)
     }
 

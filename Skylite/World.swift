@@ -28,6 +28,19 @@ struct Control {
     }
 }
 
+/// Notices the same change being made over and over, like a button that switches on and off.
+/// Going back and forth between windows or folders is fine: only the very same step between the very same two screens counts.
+struct Loops {
+    private var last = "", moves: [String: Int] = [:]
+    /// How many times this step has now made this exact change.
+    mutating func see(_ state: String, after action: String) -> Int {
+        defer { if !state.isEmpty { last = state } }
+        guard !state.isEmpty, !last.isEmpty, state != last else { return 0 }
+        moves[last + "\n>" + action + "\n>" + state, default: 0] += 1
+        return moves[last + "\n>" + action + "\n>" + state]!
+    }
+}
+
 /// What the agent sees and touches. The real Mac, or a practice one.
 @MainActor protocol World: AnyObject {
     func prepare() async throws
@@ -36,7 +49,8 @@ struct Control {
     func names(at: CGPoint?) -> [String]
     func minimized() async -> [String]
     func controls() async -> [Control]
-    func perform(_ a: Action) async throws
+    /// Returns what macOS confirmed about a window, if anything.
+    func perform(_ a: Action) async throws -> String?
 }
 
 extension World {
@@ -50,5 +64,5 @@ extension World {
     func names(at p: CGPoint?) -> [String] { Windows.names(at: p) }
     func minimized() async -> [String] { await Desk.items().filter(\.minimized).map(\.name) }
     func controls() async -> [Control] { await Labels.front() }
-    func perform(_ a: Action) async throws { try await Hands.perform(a) }
+    func perform(_ a: Action) async throws -> String? { try await Hands.perform(a) }
 }
