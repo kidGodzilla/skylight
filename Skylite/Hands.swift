@@ -29,7 +29,7 @@ enum Hands {
             p.arguments = ["-a", a.text ?? ""]
             try p.run()
         case .wait: try await Task.sleep(for: .milliseconds(500))
-        case .done: break
+        case .ask, .done: break
         }
     }
 

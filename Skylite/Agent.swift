@@ -9,6 +9,7 @@ struct Step: Identifiable {
 }
 
 /// The baseline loop: screenshot, think, act, settle, repeat.
+/// User input pauses it; after a short idle it looks again and carries on.
 @MainActor final class Agent: ObservableObject {
     @Published var input = ""
     @Published var status = "Ready"
@@ -29,6 +30,17 @@ struct Step: Identifiable {
     private var work: Task<Void, Never>?
     private var approval: CheckedContinuation<Bool, Never>?
     private var task = ""
+    private var history: [String] = []
+    private var before: Shot?
+    private var windows: [String] = []
+    private var current: Task<String?, Error>?
+    private var replied = false
+
+    private var takenOver = false
+    private var lastUserInput = Date.distantPast
+    private var clicks = 0, keys = 0
+    private var resumedAt = 0  // Step count at the last resume
+    private let idle = 2.0
     private var monitors: [Any] = []
     private var ignoreUserUntil = Date.distantPast
     private var travel = 0.0
@@ -55,6 +67,7 @@ struct Step: Identifiable {
         if text.lowercased().trimmingCharacters(in: .punctuationCharacters) == "stop" { return stop("Stopped") }
         if running {  // Change direction mid-task.
             task += "\nUpdate from user: \(text)"
+            replied = true
             return
         }
         guard permitted() else { return }
@@ -91,8 +104,9 @@ struct Step: Identifiable {
     }
 
     private func start(_ text: String) {
-        task = text
-        steps = []
+        task = pinned(text, to: Windows.name())
+        (steps, history, before, resumedAt) = ([], [], nil, 0)
+        (takenOver, clicks, keys) = (false, 0, 0)
         running = true
         status = text
         travel = 0
@@ -121,59 +135,124 @@ struct Step: Identifiable {
 
     private func loop() async throws -> String {
         try await screen.prepare()
-        var history: [String] = []
-        var before: Shot?
         for n in 1...maxSteps {
-            var t = Date()
-            func lap() -> Double { defer { t = Date() }; return Date().timeIntervalSince(t) }
-
-            let shot = try await screen.capture(width: width)
-            if let before, !history.isEmpty {
-                history[history.count - 1] += shot.differs(from: before) ? " (screen changed)" : " (no visible change)"
-            }
-            before = shot
-            let capture = lap()
-
-            let reply = try await Model(effort: effort).next(task: task, steps: history, jpeg: shot.jpeg)
-            let a = reply.action
-            var step = Step(id: n, action: a, capture: capture, firstToken: reply.firstToken,
-                            generate: reply.total - reply.firstToken)
-            if a.action == .done { steps.append(step); return a.say ?? "Done." }
-
-            if [.click, .double_click, .right_click, .scroll].contains(a.action), (try? Hands.point(a)) == nil {
-                steps.append(step)
-                history.append("\(n). \(a.action.rawValue) failed: x and y are required")
-                continue
-            }
-            if a.x != nil, let p = try? Hands.point(a) { ring.show(at: p) }
-            if a.needsApproval, !dryRun {
-                pending = a
-                let ok = await withCheckedContinuation { approval = $0 }
+            if takenOver { try await waitForUser() }
+            let t = Task { try await step(n) }
+            current = t
+            do {
+                let final = try await withTaskCancellationHandler { try await t.value } onCancel: { t.cancel() }
+                if let final { return final }
+            } catch {
                 try Task.checkCancellation()
-                guard ok else { return "Okay, I didn't do that." }
-                try await Task.sleep(for: .milliseconds(150))
+                guard takenOver else { throw error }
             }
-            t = Date()
-            if dryRun { steps.append(step); return "Dry run: \(a.summary)" }
-            try await Hands.perform(a)
-            step.act = lap()
-            steps.append(step)
-            history.append("\(n). \(a.summary)")
-
-            let recent = steps.suffix(4)
-            if recent.count == 4, a.action != .scroll, recent.allSatisfy({ $0.action == a }) {
-                return "I'm stuck repeating the same step."
-            }
-            try await Task.sleep(for: .milliseconds(settle))
         }
         return "I stopped after \(maxSteps) steps."
     }
 
-    /// Real mouse or keyboard input takes over. Esc twice always stops.
+    /// Returns the closing sentence when the task is over.
+    private func step(_ n: Int) async throws -> String? {
+        var t = Date()
+        func lap() -> Double { defer { t = Date() }; return Date().timeIntervalSince(t) }
+
+        let shot = try await screen.capture(width: width)
+        let now = Windows.names()
+        if let before, !history.isEmpty {
+            let change = Windows.change(from: windows, to: now)
+            history[history.count - 1] += shot.differs(from: before) || !change.isEmpty ? " (screen changed\(change))" : " (no visible change)"
+        }
+        windows = now
+        before = shot
+        let capture = lap()
+
+        let reply = try await Model(effort: effort).next(task: task, steps: history, window: now.first ?? "none", jpeg: shot.jpeg)
+        let a = reply.action
+        status = task
+        var step = Step(id: n, action: a, capture: capture, firstToken: reply.firstToken,
+                        generate: reply.total - reply.firstToken)
+        if a.action == .done { steps.append(step); return a.say ?? "Done." }
+        // It sometimes says nothing is left and then clicks anyway. Believe the first part.
+        if a.saysFinished, !history.isEmpty { return "That looks done." }
+        if [.click, .double_click, .right_click, .scroll].contains(a.action), (try? Hands.point(a)) == nil {
+            steps.append(step)
+            history.append("\(n). \(a.action.rawValue) failed: x and y are required")
+            return nil
+        }
+        if a.x != nil, let p = try? Hands.point(a) { ring.show(at: p) }
+        if dryRun { steps.append(step); return "Dry run: \(a.summary)" }
+        if a.action == .ask {
+            steps.append(step)
+            try await ask(a.say ?? "What should I do next?")
+            return nil
+        }
+        if a.needsApproval {
+            pending = a
+            let ok = await withCheckedContinuation { approval = $0 }
+            try Task.checkCancellation()
+            guard ok else { return "Okay, I didn't do that." }
+            try await Task.sleep(for: .milliseconds(150))
+        }
+        t = Date()
+        let place = (try? Hands.point(a)).map { " in \(Windows.name(at: $0))" } ?? ""
+        history.append("\(n). \(a.summary)\(place)")
+        do { try await Hands.perform(a) } catch {
+            if Task.isCancelled { history[history.count - 1] += " (interrupted)" }
+            throw error
+        }
+        step.act = lap()
+        steps.append(step)
+
+        // Three of the last six steps being the same one means it is going in circles.
+        if a.action != .scroll, steps.dropFirst(resumedAt).suffix(6).filter({ $0.action.resembles(a) }).count >= 3 {
+            return "I'm going in circles, so I stopped."
+        }
+        try await Task.sleep(for: .milliseconds(settle))
+        return nil
+    }
+
+    /// Waits for a typed or spoken answer. Doing something on screen instead counts as a takeover.
+    private func ask(_ question: String) async throws {
+        replied = false
+        status = question
+        history.append("Asked the user: \(question) Any answer is in the task updates.")
+        if speak { await say(question) }
+        while !replied { try await Task.sleep(for: .milliseconds(100)) }
+        status = task
+    }
+
+    // MARK: Takeover
+
+    private func takeOver() {
+        takenOver = true
+        status = "You have control. I'll continue when you pause."
+        current?.cancel()
+        answer(false)
+        mouth.stop()
+        ring.hide()
+    }
+
+    private var userIsBusy: Bool {
+        Date().timeIntervalSince(lastUserInput) < idle || NSEvent.pressedMouseButtons != 0 || !input.isEmpty
+    }
+
+    private func waitForUser() async throws {
+        while userIsBusy { try await Task.sleep(for: .milliseconds(100)) }
+        // Counts only: what was typed is never recorded.
+        history.append("User took over: \(clicks) clicks, \(keys) keys pressed")
+        (takenOver, clicks, keys, travel, resumedAt) = (false, 0, 0, 0, steps.count)
+        status = "Checking what changed…"
+    }
+
+    /// Real input pauses the task. Esc twice always stops.
     private func watchUser() {
-        let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDown, .rightMouseDown, .keyDown]
+        let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .leftMouseDown, .rightMouseDown, .scrollWheel, .keyDown]
         if let m = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] e in
-            MainActor.assumeIsolated { self?.userDid(e) }
+            let synthetic = e.cgEvent?.getIntegerValueField(.eventSourceUserData) == Hands.tag
+            MainActor.assumeIsolated {
+                guard let self, self.running, !synthetic else { return }
+                if e.type == .keyDown { self.checkEscape(e) }
+                self.userDid(e.type, moved: e.type == .mouseMoved ? hypot(e.deltaX, e.deltaY) : 0)
+            }
         }) { monitors.append(m) }
         if let m = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { [weak self] e in
             MainActor.assumeIsolated { self?.checkEscape(e) }
@@ -187,16 +266,20 @@ struct Step: Identifiable {
         lastEscape = Date()
     }
 
-    private func userDid(_ e: NSEvent) {
-        guard running, e.cgEvent?.getIntegerValueField(.eventSourceUserData) != Hands.tag else { return }
-        if e.type == .keyDown { checkEscape(e) }
-        guard pending == nil, Date() > ignoreUserUntil else { return }
-        if e.type == .mouseMoved {
-            travel += hypot(e.deltaX, e.deltaY)
-            guard travel > 60 else { return }
+    func userDid(_ type: NSEvent.EventType, moved: Double = 0) {
+        guard running, Date() > ignoreUserUntil else { return }
+        let gap = Date().timeIntervalSince(lastUserInput)
+        lastUserInput = Date()
+        switch type {
+        case .keyDown: keys += 1
+        case .leftMouseDown, .rightMouseDown: clicks += 1
+        case .mouseMoved where !takenOver:
+            // Ignore bumps, and the trip to the Allow button.
+            travel = gap > 0.5 ? moved : travel + moved
+            guard travel > 60, pending == nil else { return }
+        default: break
         }
-        if e.type == .keyDown, e.keyCode == 53 { return }
-        stop("You took over")
+        if !takenOver { takeOver() }
     }
 }
 

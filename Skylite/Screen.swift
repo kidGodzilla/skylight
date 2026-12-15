@@ -12,6 +12,32 @@ struct Shot {
     }
 }
 
+/// Names windows, so the model can tell which one it already acted on.
+enum Windows {
+    /// The frontmost window, or the one under a point. Skips Skylite's own.
+    static func name(at point: CGPoint? = nil) -> String { names(at: point).first ?? "none" }
+
+    /// Front to back.
+    static func names(at point: CGPoint? = nil) -> [String] {
+        let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return all.compactMap { w in
+            guard w[kCGWindowLayer as String] as? Int == 0,
+                  w[kCGWindowOwnerPID as String] as? Int32 != ProcessInfo.processInfo.processIdentifier,
+                  let d = w[kCGWindowBounds as String] as? NSDictionary, let r = CGRect(dictionaryRepresentation: d),
+                  r.width > 80, r.height > 80, point.map(r.contains) ?? true else { return nil }
+            let app = w[kCGWindowOwnerName as String] as? String ?? "Unknown"
+            let title = w[kCGWindowName as String] as? String ?? ""
+            return title.isEmpty ? app : "\(app) “\(title.prefix(60))”"
+        }
+    }
+
+    /// Plain facts about what a step did to the windows.
+    static func change(from old: [String], to new: [String]) -> String {
+        let gone = old.filter { !new.contains($0) }, opened = new.filter { !old.contains($0) }
+        return gone.prefix(3).map { "; \($0) left the screen" }.joined() + opened.prefix(3).map { "; \($0) appeared" }.joined()
+    }
+}
+
 /// Screenshots of the main display, without Skylite's own windows.
 final class Screen {
     private var filter: SCContentFilter?
