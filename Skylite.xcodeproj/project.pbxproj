@@ -1,0 +1,27 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 77;
+	objects = {
+		A00000000000000000000001 = {isa = PBXProject; attributes = {LastUpgradeCheck = 2720;}; buildConfigurationList = A00000000000000000000010; compatibilityVersion = "Xcode 16.0"; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en, Base); mainGroup = A00000000000000000000002; packageReferences = (A00000000000000000000020); productRefGroup = A00000000000000000000003; projectDirPath = ""; projectRoot = ""; targets = (A00000000000000000000005);};
+		A00000000000000000000002 = {isa = PBXGroup; children = (A00000000000000000000004, A00000000000000000000007, A00000000000000000000003); sourceTree = "<group>";};
+		A00000000000000000000003 = {isa = PBXGroup; children = (A00000000000000000000006); name = Products; sourceTree = "<group>";};
+		A00000000000000000000004 = {isa = PBXFileSystemSynchronizedRootGroup; path = Skylite; sourceTree = "<group>";};
+		A00000000000000000000005 = {isa = PBXNativeTarget; buildConfigurationList = A00000000000000000000011; buildPhases = (A00000000000000000000008, A00000000000000000000009); buildRules = (); dependencies = (); fileSystemSynchronizedGroups = (A00000000000000000000004); name = Skylite; packageProductDependencies = (A00000000000000000000021); productName = Skylite; productReference = A00000000000000000000006; productType = "com.apple.product-type.application";};
+		A00000000000000000000006 = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Skylite.app; sourceTree = BUILT_PRODUCTS_DIR;};
+		A00000000000000000000007 = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>";};
+		A00000000000000000000008 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0;};
+		A00000000000000000000009 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (A00000000000000000000022); runOnlyForDeploymentPostprocessing = 0;};
+		A00000000000000000000010 = {isa = XCConfigurationList; buildConfigurations = (A00000000000000000000012, A00000000000000000000013); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;};
+		A00000000000000000000011 = {isa = XCConfigurationList; buildConfigurations = (A00000000000000000000014, A00000000000000000000015); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;};
+		A00000000000000000000012 = {isa = XCBuildConfiguration; buildSettings = {SDKROOT = macosx; MACOSX_DEPLOYMENT_TARGET = 26.0; SWIFT_VERSION = 5.0; ONLY_ACTIVE_ARCH = YES; SWIFT_OPTIMIZATION_LEVEL = "-Onone"; DEBUG_INFORMATION_FORMAT = dwarf; ENABLE_DEBUG_DYLIB = NO;}; name = Debug;};
+		A00000000000000000000013 = {isa = XCBuildConfiguration; buildSettings = {SDKROOT = macosx; MACOSX_DEPLOYMENT_TARGET = 26.0; SWIFT_VERSION = 5.0; ARCHS = arm64;}; name = Release;};
+		A00000000000000000000014 = {isa = XCBuildConfiguration; buildSettings = {PRODUCT_NAME = Skylite; PRODUCT_BUNDLE_IDENTIFIER = local.skylite; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_FILE = Info.plist; MARKETING_VERSION = 0.1; CURRENT_PROJECT_VERSION = 1; CODE_SIGN_STYLE = Manual; CODE_SIGN_IDENTITY = "-"; ENABLE_APP_SANDBOX = NO; OTHER_CODE_SIGN_FLAGS = "'--requirements==designated => identifier \"local.skylite\"'";}; name = Debug;};
+		A00000000000000000000015 = {isa = XCBuildConfiguration; buildSettings = {PRODUCT_NAME = Skylite; PRODUCT_BUNDLE_IDENTIFIER = local.skylite; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_FILE = Info.plist; MARKETING_VERSION = 0.1; CURRENT_PROJECT_VERSION = 1; CODE_SIGN_STYLE = Manual; CODE_SIGN_IDENTITY = "-"; ENABLE_APP_SANDBOX = NO; OTHER_CODE_SIGN_FLAGS = "'--requirements==designated => identifier \"local.skylite\"'";}; name = Release;};
+		A00000000000000000000020 = {isa = XCRemoteSwiftPackageReference; repositoryURL = "https://github.com/FluidInference/FluidAudio"; requirement = {kind = exactVersion; version = 0.18.7;};};
+		A00000000000000000000021 = {isa = XCSwiftPackageProductDependency; package = A00000000000000000000020; productName = FluidAudio;};
+		A00000000000000000000022 = {isa = PBXBuildFile; productRef = A00000000000000000000021;};
+	};
+	rootObject = A00000000000000000000001;
+}
