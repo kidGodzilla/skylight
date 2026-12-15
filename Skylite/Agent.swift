@@ -140,7 +140,7 @@ struct Step: Identifiable {
             if a.action == .done { steps.append(step); return a.say ?? "Done." }
 
             if a.x != nil, let p = try? Hands.point(a) { ring.show(at: p) }
-            if a.risky, !dryRun {
+            if a.needsApproval, !dryRun {
                 pending = a
                 let ok = await withCheckedContinuation { approval = $0 }
                 try Task.checkCancellation()
