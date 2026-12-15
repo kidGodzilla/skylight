@@ -36,9 +36,10 @@ struct Step: Identifiable {
     private let maxSteps = 25
 
     init() {
-        ears.onPartial = { [weak self] t in MainActor.assumeIsolated { self?.input = t } }
-        ears.onUtterance = { [weak self] t in MainActor.assumeIsolated { self?.submit(t) } }
-        ears.onError = { [weak self] t in MainActor.assumeIsolated { self?.listening = false; self?.status = t } }
+        ears.onPartial = { [weak self] in self?.input = $0 }
+        ears.onUtterance = { [weak self] in self?.submit($0) }
+        ears.onStatus = { [weak self] in if self?.running == false { self?.status = $0 } }
+        ears.onError = { [weak self] in self?.listening = false; self?.status = $0 }
         watchUser()
     }
 
