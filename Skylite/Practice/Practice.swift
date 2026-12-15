@@ -47,7 +47,7 @@ import AppKit
     ]
 }
 
-/// Runs the real agent and model on the practice Mac: `Skylite --practice [name,name] [--repeat 3] [--out folder]`
+/// Runs the real agent and model on the practice Mac: `Skylight --practice [name,name] [--repeat 3] [--out folder]`
 /// `--practice demo` runs the tasks on the web apps in `demo/`, which `demo/serve.sh` must be serving.
 @MainActor enum Practice {
     static func run(_ args: [String]) async {

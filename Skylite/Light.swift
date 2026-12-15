@@ -80,7 +80,7 @@ struct Spring {
             d.fragmentFunction = lib.makeFunction(name: "fmain")
             d.colorAttachments[0].pixelFormat = .bgra8Unorm
             pipeline = try device.makeRenderPipelineState(descriptor: d)
-        } catch { NSLog("Skylite light: \(error)") }
+        } catch { NSLog("Skylight light: \(error)") }
     }
 
     required init?(coder: NSCoder) { fatalError() }

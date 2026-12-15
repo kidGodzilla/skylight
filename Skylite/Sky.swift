@@ -166,7 +166,7 @@ final class Choice: NSMenuItem {
         if agent.running || !agent.steps.isEmpty { add("Show Steps") { [weak self] in self?.reveal(.steps) } }
         add("Settings") { [weak self] in self?.reveal(.settings) }
         m.addItem(.separator())
-        add("Quit Skylite", "q") { NSApp.terminate(nil) }
+        add("Quit Skylight", "q") { NSApp.terminate(nil) }
         return m
     }
 

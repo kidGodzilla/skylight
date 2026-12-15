@@ -266,10 +266,10 @@ final class Xcode: SimApp {
             + ["import AppKit", "import SwiftUI", "", "struct Step: Identifiable {", "    let id: Int", "    var action: Action", "}"].enumerated().map { i, l in
                 El(id: "l\(i)", kind: .text, label: l, frame: r(260, 100 + Double(i) * 22, 600, 20), named: false) }
     }
-    override func click(_ id: String, count: Int, right: Bool) { if id == "run" { runs += 1; status = "Running Skylite" } }
+    override func click(_ id: String, count: Int, right: Bool) { if id == "run" { runs += 1; status = "Running Skylight" } }
     override func key(_ k: String) {
         if k == "cmd+b" { builds += 1; status = "Build Succeeded" }
-        if k == "cmd+r" { runs += 1; status = "Running Skylite" }
+        if k == "cmd+r" { runs += 1; status = "Running Skylight" }
         if k == "cmd+w" { close() }
     }
 }

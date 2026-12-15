@@ -226,7 +226,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         if practice { return true }
         if !CGPreflightScreenCaptureAccess() {
             CGRequestScreenCaptureAccess()
-            status = "Allow Screen Recording, then reopen Skylite"
+            status = "Allow Screen Recording, then reopen Skylight"
             phase = .error
             return false
         }

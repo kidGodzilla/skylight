@@ -103,7 +103,7 @@ struct Island: View {
     private var word: String {
         switch scene {
         case .closed: ""
-        case .ready: "Skylite"
+        case .ready: "Skylight"
         case .standby, .listening: agent.loading ? "Getting ready" : agent.ignored ? "Not for me" : "Listening"
         case .thinking: "Thinking"
         case .acting: "Acting"

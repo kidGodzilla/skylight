@@ -24,7 +24,7 @@ struct Shot {
 
 /// Names windows, so the model can tell which one it already acted on.
 enum Windows {
-    /// The frontmost window, or the one under a point. Skips Skylite's own.
+    /// The frontmost window, or the one under a point. Skips Skylight's own.
     static func name(at point: CGPoint? = nil) -> String { names(at: point).first ?? "none" }
 
     /// Front to back.
@@ -48,7 +48,7 @@ enum Windows {
     }
 }
 
-/// Screenshots of the main display, without Skylite's own windows.
+/// Screenshots of the main display, without Skylight's own windows.
 final class Screen {
     private var filter: SCContentFilter?
 
