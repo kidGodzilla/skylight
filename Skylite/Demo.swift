@@ -5,7 +5,7 @@ import SwiftUI
 /// `--demo <beat>` holds one. `--snapshot <folder>` writes each as a PNG over a dark and a light desktop.
 @MainActor final class Demo {
     enum Beat: String, CaseIterable {
-        case closed, ready, standby, listening, thinking, acting, typing, paused, asking, approval, done, label, beside, list, error
+        case closed, nudge, ready, standby, listening, thinking, acting, typing, paused, asking, approval, done, label, beside, list, error
     }
 
     private let agent: Agent
@@ -25,9 +25,9 @@ import SwiftUI
         Task {
             if let beat { return set(beat) }
             while true {
-                for (b, seconds) in [(Beat.closed, 2.0), (.standby, 2), (.listening, 4.2), (.thinking, 2.6), (.acting, 1.8), (.thinking, 1.6),
+                for (b, seconds) in [(Beat.closed, 2.0), (.nudge, 0.5), (.ready, 3.6), (.closed, 1.2), (.standby, 2), (.listening, 4.2), (.thinking, 2.6), (.acting, 1.8), (.thinking, 1.6),
                                      (.typing, 1.8), (.paused, 3.2), (.thinking, 1.8), (.asking, 4.5), (.thinking, 1.4), (.approval, 5),
-                                     (.acting, 1.4), (.done, 5.5), (.label, 5), (.beside, 6), (.list, 6.5), (.error, 4), (.ready, 3)] {
+                                     (.acting, 1.4), (.done, 5.5), (.label, 5), (.beside, 6), (.list, 6.5), (.error, 4)] {
                     set(b)
                     try? await Task.sleep(for: .seconds(seconds))
                 }
@@ -44,7 +44,7 @@ import SwiftUI
         agent.demoLevel = 0
         agent.pending = nil
         agent.input = ""
-        agent.listening = ![.closed, .ready, .error].contains(beat)
+        agent.listening = ![.closed, .nudge, .ready, .error].contains(beat)
         agent.running = [.thinking, .acting, .typing, .paused, .asking, .approval].contains(beat)
         if !agent.running || !wasRunning { agent.aim = nil }
         if beat != .asking { agent.clearNotes() }
@@ -53,9 +53,13 @@ import SwiftUI
 
         let send = Action(left: "send it", action: .click, target: "Send", risky: true, x: 590, y: 742)
         switch beat {
-        case .closed, .ready, .standby:
+        case .closed, .nudge, .standby:
             agent.phase = .idle
             agent.steps = Self.steps
+        case .ready:
+            agent.phase = .idle
+            agent.steps = Self.steps
+            speak(typed: true)
         case .listening:
             agent.phase = .idle
             speak()
@@ -103,18 +107,19 @@ import SwiftUI
             agent.status = "Server returned 503: the model is still loading."
             agent.phase = .error
         }
-        if beat == .ready { sky.drawer = nil; sky.demoHover(true) } else { sky.demoHover(false) }
+        sky.demoNudge(beat == .nudge)
+        sky.demoHover(beat == .ready)
     }
 
     /// Words arrive as they would from the recognizer, with a voice-like level.
-    private func speak() {
+    private func speak(typed: Bool = false) {
         let start = Date()
         voice = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 let t = Date().timeIntervalSince(start)
                 let talking = t > 0.5 && t < 3.1
-                self.agent.demoLevel = talking ? Float(0.35 + 0.3 * sin(t * 9) + 0.25 * sin(t * 23 + 1)).magnitude : 0
+                self.agent.demoLevel = talking && !typed ? Float(0.35 + 0.3 * sin(t * 9) + 0.25 * sin(t * 23 + 1)).magnitude : 0
                 let n = min(Self.spoken.count, max(0, Int((t - 0.6) / 0.38)))
                 let text = Self.spoken.prefix(n).joined(separator: " ")
                 if text != self.agent.input { self.agent.input = text }
@@ -142,9 +147,10 @@ import SwiftUI
             beats += [("steps", .ready, .steps), ("settings", .ready, .settings)]
             for (name, beat, drawer) in beats {
                 set(beat)
-                if beat == .listening { agent.input = Self.task; agent.demoLevel = 0.6; voice?.invalidate() }
+                if beat == .listening || beat == .ready { agent.input = beat == .ready && drawer != nil ? "" : Self.task; agent.demoLevel = beat == .ready ? 0 : 0.6; voice?.invalidate() }
+                if drawer != nil { sky.more = true }
                 sky.drawer = drawer
-                try? await Task.sleep(for: .seconds(1.5))
+                try? await Task.sleep(for: .seconds(1.0))
                 sky.light.settle()
                 for dark in [true, false] {
                     guard let image = compose(dark: dark) else { continue }

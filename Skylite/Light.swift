@@ -193,15 +193,15 @@ struct Spring {
         let a = min(max(aimed.x, 0), 1)
         let h = Float(bounds.height), w = Float(bounds.width)
         // Straight down, the light washes the wall. Aimed, it narrows to a beam with a pool at the target.
-        let wash = SIMD2(slitX.x, slitY.x + h * 0.6)
+        let wash = SIMD2(slitX.x, slitY.x + h * 0.72)
         let dst = SIMD2(wash.x + (aimX.x - wash.x) * a, wash.y + (aimY.x - wash.y) * a)
-        let srcHalf = max(8, slitHalf.x - 22) * (1 - 0.62 * a) * (1 + 0.12 * voice)
+        let srcHalf = max(8, slitHalf.x - 22) * (1 - 0.72 * a) * (1 + 0.12 * voice)
         let dstHalf = (srcHalf + min(w, h) * 0.34) * (1 - a) + 46 * a
         var u = [
             SIMD4(Float(texture.width), Float(texture.height), slitX.x, slitY.x - 3),
             SIMD4(dst.x, dst.y, srcHalf, dstHalf),
             SIMD4(max(0, intensity.x) * (1 + 0.75 * voice), max(0, reach.x) * (1 + 0.1 * voice), a, cloud.x),
-            SIMD4(time, 0.16, scale, 0),
+            SIMD4(time, 0.085, scale, 0),
             SIMD4(tint[0].x, tint[1].x, tint[2].x, 1),
         ]
         enc.setRenderPipelineState(pipeline)
@@ -273,19 +273,21 @@ struct Spring {
         float along = dot(r, d), t = along / L, s = dot(r, n);
         float tc = clamp(t, 0.0, 1.5);
 
-        float w = mix(srcHalf, dstHalf, tc);
-        float soft = mix(7.0, mix(0.6 * dstHalf, 30.0, aim), min(tc, 1.0));
+        // The slit is level, so a slanted beam starts narrower across its own axis.
+        float w = mix(srcHalf * max(abs(d.y), 0.3), dstHalf, tc);
+        float soft = mix(11.0, mix(0.6 * dstHalf, 30.0, aim), min(tc, 1.0));
         float edge = 1.0 - smoothstep(w - soft, w + soft, abs(s));
         edge *= edge;
-        float gate = smoothstep(0.0, 10.0, along);
+        float gate = smoothstep(0.0, 9.0, p.y - S.y);
 
-        float washFade = exp(-2.4 * t / reach) * smoothstep(reach, reach * 0.3, t);
+        float washFade = exp(-1.7 * max(t, 0.0) / reach) * smoothstep(reach, reach * 0.25, t);
         float beamFade = smoothstep(1.08 * reach, 0.8 * reach, t) * mix(1.0, 0.5, smoothstep(0.0, 0.45, t));
         float fade = mix(washFade, beamFade, aim);
         float spread = sqrt(srcHalf / max(w, 1.0));
 
         float ang = s / max(w, 1.0);
-        float rays = 0.78 + 0.30 * noise(float2(ang * 4.0 + 3.1, time * 0.10)) + 0.12 * noise(float2(ang * 11.0 - 8.0, time * 0.17 + 4.0));
+        float streak = 0.26 * noise(float2(ang * 3.2 + 3.1, time * 0.10)) + 0.10 * noise(float2(ang * 9.0 - 8.0, time * 0.17 + 4.0));
+        float rays = 1.0 + (streak - 0.18) * mix(0.75, 1.1, aim);
         float shaft = edge * gate * fade * mix(spread, 0.62, aim) * rays;
 
         float2 q = p - T;
@@ -299,12 +301,12 @@ struct Spring {
         float I = power * (shaft + pool) * cover;
 
         // A little shade around the light, so it still reads on a white page.
-        float band = smoothstep(w + soft + 140.0, w - soft, abs(s)) - edge;
+        float band = smoothstep(w + soft + 70.0, w - soft, abs(s)) - edge;
         float shade = u.d.y * min(power, 1.0) * gate * max(band, 0.0) * fade;
         shade += u.d.y * min(power, 1.0) * landed * max(exp(-q2 / (2.0 * 120.0 * 120.0)) - exp(-q2 / (2.0 * 52.0 * 52.0)), 0.0) * 0.9;
 
-        float alpha = min(0.50 * I, 0.62) + shade * (1.0 - min(I, 1.0));
-        float3 rgb = u.tint.rgb * min(0.56 * I, 0.8);
+        float alpha = min(0.46 * I, 0.6) + shade * (1.0 - min(I, 1.0));
+        float3 rgb = u.tint.rgb * min(0.60 * I, 0.82);
         float grain = (hash(in.pos.xy + fract(time) * 61.0) - 0.5) * 1.6 / 255.0 * step(0.002, alpha);
         return float4(max(rgb + grain, 0.0), clamp(alpha + grain, 0.0, 1.0));
     }

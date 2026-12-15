@@ -66,9 +66,13 @@ final class Host<V: View>: NSHostingView<V> {
     @Published private(set) var tucked = false            // Faded, letting a click through
     @Published private(set) var reduceMotion = false
     @Published private(set) var contrast = false
+    @Published private(set) var nudged = false            // The pointer touched the notch: a small give
+    @Published private(set) var entry = false             // The pointer stayed: the field is open
+    @Published var more = false { didSet { if !more { drawer = nil }; refresh() } }
     @Published var drawer: Drawer? { didSet { refresh() } }
 
-    var expanded: Bool { hovering || focused || drawer != nil }
+    /// The text field shows.
+    var expanded: Bool { entry || focused || typed || more }
 
     private(set) var panel: Panel!
     private(set) var sheet: NSWindow!
@@ -78,7 +82,10 @@ final class Host<V: View>: NSHostingView<V> {
     private var bag: Set<AnyCancellable> = []
     private var shrink: DispatchWorkItem?
     private var leave: DispatchWorkItem?
+    private var dwell: DispatchWorkItem?
+    private var typed = false  // Text in the field came from the keyboard
     private var queued = false
+    private var natural = CGSize.zero  // Where the island is heading
     private var result = false, resultTurn = 0
     private var heard = false, lastHeard = Date.distantPast
     private var meter: Timer?
@@ -163,6 +170,8 @@ final class Host<V: View>: NSHostingView<V> {
             if result { expire(turn: resultTurn, after: agent.phase == .done ? Note(agent.status).readingTime : 8) }
         }
         listen()
+        if agent.input.isEmpty { typed = false } else if focused { typed = true }
+        if agent.typing != (focused || typed) { agent.typing = focused || typed }
         let s: Scene
         if agent.running || agent.pending != nil {
             switch agent.phase {
@@ -224,7 +233,7 @@ final class Host<V: View>: NSHostingView<V> {
     private var look: Look {
         var l: Look
         switch scene {
-        case .closed, .standby: l = expanded ? Look(intensity: 0.5) : agent.notes.isEmpty ? .off : Look(intensity: 0.6)
+        case .closed, .standby: l = expanded ? Look(intensity: 0.5) : agent.notes.isEmpty ? .off : Look(intensity: 0.55)
         case .ready: l = Look(intensity: 0.5)
         case .listening: l = Look(intensity: 0.6, breathes: true)
         case .thinking: l = Look(intensity: 0.85, cloud: 1, tint: Look.overcast, moves: true)
@@ -269,7 +278,7 @@ final class Host<V: View>: NSHostingView<V> {
     }
 
     func noteRect(_ n: Note) -> CGRect? {
-        layout.island = CGRect(x: islandRect.minX - 10, y: 0, width: islandRect.width + 20, height: max(size.height, notch.bar) + 4)
+        layout.island = CGRect(x: islandRect.minX - 10, y: 0, width: islandRect.width + 20, height: max(natural.height, notch.bar) + 4)
         let r = layout.place(n)
         return r == .zero ? nil : r
     }
@@ -278,6 +287,7 @@ final class Host<V: View>: NSHostingView<V> {
 
     /// SwiftUI reports the island's natural size; the window follows and the shape springs to it.
     func measured(_ s: CGSize) {
+        natural = s
         guard s != size, s.width > 0 else { return }
         withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.42, dampingFraction: 0.76)) { size = s }
         place()
@@ -301,26 +311,61 @@ final class Host<V: View>: NSHostingView<V> {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.7, execute: work)
     }
 
-    /// Stands in for the pointer.
+    /// Stands in for the pointer, without taking the keyboard.
     func demoHover(_ inside: Bool) {
-        guard inside != hovering else { return }
-        hovering = inside
+        guard inside != entry else { return }
+        (hovering, entry, nudged) = (inside, inside, false)
+        if !inside { more = false }
         refresh()
     }
 
+    func demoNudge(_ on: Bool) { if nudged != on { nudged = on } }
+
+    /// Touching the notch nudges it. Staying a moment opens the field, ready to type;
+    /// passing through to the menu bar does not.
     private func hover(_ inside: Bool) {
         leave?.cancel()
+        dwell?.cancel()
+        hovering = inside
         if inside {
-            if !hovering { hovering = true; refresh() }
-            return
+            guard !entry, scene != .approval else { return }
+            nudged = true
+            let work = DispatchWorkItem { [weak self] in self?.enter() }
+            dwell = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22, execute: work)
+        } else {
+            nudged = false
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, !self.hovering, self.agent.input.isEmpty else { return }
+                self.exit()
+            }
+            leave = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: work)
         }
-        let work = DispatchWorkItem { [weak self] in
-            guard let self, self.hovering else { return }
-            self.hovering = false
-            self.refresh()
-        }
-        leave = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: work)
+    }
+
+    /// Opens the field and takes the keyboard. The app in front stays active, so it gets the keys back on exit.
+    private func enter() {
+        guard hovering, scene != .approval, !tucked else { return }
+        (entry, nudged) = (true, false)
+        // A running task must not type into the field.
+        if agent.running, agent.phase == .thinking || agent.phase == .acting { agent.userDid(.scrollWheel) }
+        panel.makeKey()
+        refresh()
+    }
+
+    /// Closes the field and hands the keyboard back.
+    func exit() {
+        dwell?.cancel()
+        (entry, nudged) = (false, false)
+        if drawer == nil { more = false }
+        dropKey()
+        refresh()
+    }
+
+    func escape() {
+        agent.input = ""
+        exit()
     }
 
     /// A click aimed under the island must reach what is below it.
@@ -336,8 +381,10 @@ final class Host<V: View>: NSHostingView<V> {
     }
 
     func submit() {
+        guard !agent.input.trimmingCharacters(in: .whitespaces).isEmpty else { return }
         agent.submit(agent.input)
-        if agent.running { dropKey() }
+        if agent.demo { agent.input = "" }
+        exit()
     }
 
     func dropKey() {

@@ -43,12 +43,14 @@ struct Island: View {
     private var scene: Scene { sky.scene }
     private var open: Bool { scene != .closed }
     private var controls: Bool { sky.expanded }
+    private var chipsShown: Bool { sky.more || sky.drawer != nil }
+    @FocusState private var typing: Bool
     private var dim: Color { sky.contrast ? .white.opacity(0.85) : .dim }
 
     private var width: CGFloat {
         let n = sky.notch
-        if !open { return n.closed.width }
-        if controls || scene == .approval { return 440 }
+        if !open { return n.closed.width + (sky.nudged ? 14 : 0) }
+        if chipsShown || scene == .approval { return 440 }
         let narrow = scene == .standby || scene == .done
         return n.real ? n.gap + (narrow ? 196 : 216) : (narrow ? 250 : 380)
     }
@@ -117,7 +119,7 @@ struct Island: View {
 
     @ViewBuilder private var content: some View {
         if !open {
-            Color.clear.frame(height: sky.notch.closed.height)
+            Color.clear.frame(height: sky.notch.closed.height + (sky.nudged ? 6 : 0))
         } else {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 0) {
@@ -131,6 +133,7 @@ struct Island: View {
                 .lineLimit(1)
                 .padding(.horizontal, 18)
                 .frame(height: sky.notch.bar)
+                .padding(.bottom, sky.nudged ? 5 : 0)
 
                 if let line {
                     Text(line.text).font(line.font).foregroundStyle(line.ink)
@@ -141,7 +144,7 @@ struct Island: View {
                 }
                 if scene == .approval, let a = agent.pending { approval(a) }
                 if controls || scene == .asking { field }
-                if controls { chips }
+                if chipsShown { chips }
                 if sky.drawer == .steps { steps }
                 if sky.drawer == .settings { settings }
             }
@@ -177,9 +180,13 @@ struct Island: View {
             TextField("", text: $agent.input,
                       prompt: Text(scene == .asking ? "Answer" : agent.running ? "Change direction" : "What should I do?").foregroundStyle(dim))
                 .textFieldStyle(.plain).font(.system(size: 16, design: .serif)).foregroundStyle(.white)
+                .focused($typing)
                 .onSubmit { sky.submit() }
+                .onExitCommand { sky.escape() }
+                .onChange(of: sky.focused, initial: true) { _, key in typing = key }
                 .padding(.horizontal, 12).frame(height: 36)
                 .background(.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            if !chipsShown { Button("More") { sky.more = true }.buttonStyle(Chip(on: false, height: 36)) }
             if agent.running {
                 Button("Stop") { agent.stop("Stopped") }
                     .buttonStyle(Chip(on: true, fill: Color(red: 1, green: 0.42, blue: 0.36), height: 36))
@@ -197,6 +204,7 @@ struct Island: View {
             }
             Button("Settings") { sky.drawer = sky.drawer == .settings ? nil : .settings }.buttonStyle(Chip(on: sky.drawer == .settings))
             Spacer()
+            Button("Less") { sky.more = false }.buttonStyle(Chip(on: false))
             Button("Quit") { NSApp.terminate(nil) }.buttonStyle(Chip(on: false))
         }
         .padding(.horizontal, 14).padding(.bottom, 14)
