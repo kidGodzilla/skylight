@@ -139,6 +139,11 @@ struct Step: Identifiable {
                             generate: reply.total - reply.firstToken)
             if a.action == .done { steps.append(step); return a.say ?? "Done." }
 
+            if [.click, .double_click, .right_click, .scroll].contains(a.action), (try? Hands.point(a)) == nil {
+                steps.append(step)
+                history.append("\(n). \(a.action.rawValue) failed: x and y are required")
+                continue
+            }
             if a.x != nil, let p = try? Hands.point(a) { ring.show(at: p) }
             if a.needsApproval, !dryRun {
                 pending = a
