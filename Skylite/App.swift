@@ -14,7 +14,7 @@ final class Panel: NSPanel {
     override var canBecomeKey: Bool { true }
 }
 
-@MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
+@MainActor final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let agent = Agent()
     private var panel: Panel!
 
@@ -23,6 +23,7 @@ final class Panel: NSPanel {
                       styleMask: [.titled, .closable, .resizable, .nonactivatingPanel, .utilityWindow],
                       backing: .buffered, defer: false)
         panel.title = "Skylite"
+        panel.delegate = self
         panel.level = .floating
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
@@ -37,7 +38,9 @@ final class Panel: NSPanel {
         }
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { true }
+    // Hiding the panel in beforeRun counts as closing the last window, so quit only on a real close.
+    func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { false }
+    func windowWillClose(_ n: Notification) { NSApp.terminate(nil) }
 }
 
 struct ContentView: View {
