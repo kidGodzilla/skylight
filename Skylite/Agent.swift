@@ -264,6 +264,12 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
     }
 
     /// Returns an ending when the task is over.
+    /// Keys that work without anything to see, so they aren't mistaken for failures.
+    private static func quiet(_ s: Step?) -> String? {
+        guard let s, s.action.action == .key, let k = s.action.text?.lowercased().replacingOccurrences(of: " ", with: "") else { return nil }
+        return ["cmd+a": " (selected everything; typing now replaces it)", "cmd+c": " (copied; nothing to see)"][k]
+    }
+
     private func step(_ n: Int) async throws -> Ending? {
         phase = .thinking
         var t = Date()
@@ -274,7 +280,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         let controls = await world.controls()
         if let before, !history.isEmpty, history.last?.contains("Checked the screen:") != true, history.last?.hasPrefix("You are repeating") != true {
             let change = Windows.change(from: windows, to: now) + (windows.first == now.first ? Control.change(from: seen, to: controls) : "")
-            history[history.count - 1] += shot.differs(from: before) || !change.isEmpty ? " (screen changed\(change))" : " (no visible change)"
+            history[history.count - 1] += shot.differs(from: before) || !change.isEmpty ? " (screen changed\(change))" : Self.quiet(steps.last) ?? " (no visible change)"
         }
         (windows, seen) = (now, controls)
         let minimized = await world.minimized()
@@ -289,12 +295,12 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         while ears.hearing { try await Task.sleep(for: .milliseconds(50)) }  // Never act or reply over someone talking.
         rethink = false
         var a = reply.action
-        var into: Action?  // A field to click before typing
+        var needsClick = a.action == .fill
         if let id = a.id, ![.window, .open_app, .key].contains(a.action), controls.indices.contains(id - 1) {
             let f = controls[id - 1].frame, s = CGDisplayBounds(CGMainDisplayID())
             a.x = Int(((f.midX - s.minX) / s.width * 1000).rounded()); a.y = Int(((f.midY - s.minY) / s.height * 1000).rounded())
             if !controls[id - 1].label.isEmpty { a.target = String(controls[id - 1].label.prefix(80)) }
-            if a.action == .type, controls[id - 1].role == "field", !controls[id - 1].focused { into = a; into?.action = .click; into?.text = nil }
+            if a.action == .type, controls[id - 1].role == "field", !controls[id - 1].focused { needsClick = true }
         }
         status = latest
         caption = a.caption
@@ -326,7 +332,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
                 if a.action == .done { return nil }
             }
         }
-        if [.click, .double_click, .right_click, .scroll].contains(a.action), (try? Hands.point(a)) == nil || (a.x == 0 && a.y == 0) {
+        if [.click, .double_click, .right_click, .fill, .scroll].contains(a.action), (try? Hands.point(a)) == nil || (a.x == 0 && a.y == 0) {
             steps.append(step)
             history.append("\(n). \(a.action.rawValue) failed: no position. Look for it again, or try another way")
             rethink = true
@@ -336,6 +342,11 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         if dryRun { steps.append(step); return Ending(text: "Dry run: \(a.summary)", finished: true) }
         if a.action == .ask {
             steps.append(step)
+            let blank = "ask failed: say must hold the question itself, such as “Sam Lee or Sam Ortiz?”"
+            if (a.say ?? "").trimmingCharacters(in: .whitespaces).isEmpty, history.last?.contains(blank) != true {
+                history.append("\(n). \(blank)")
+                return nil
+            }
             try await ask(a.say ?? "What should I do next?")
             return nil
         }
@@ -351,8 +362,19 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         let place = (try? Hands.point(a)).map { " in \(world.name(at: $0))" } ?? ""
         history.append("\(n). \(a.summary)\(place)")
         do {
-            if let into { try await world.perform(into); try await Task.sleep(for: .milliseconds(120)) }
-            try await world.perform(a)
+            if needsClick {
+                var click = a
+                (click.action, click.text) = (.click, nil)
+                try await world.perform(click)
+                try await Task.sleep(for: .milliseconds(120))
+            }
+            var move = a
+            if a.action == .fill {
+                (move.action, move.text) = (.key, "cmd+a")
+                try await world.perform(move)
+                (move.action, move.text) = (a.text?.isEmpty == false ? .type : .key, a.text?.isEmpty == false ? a.text : "delete")
+            }
+            try await world.perform(move)
         } catch {
             history[history.count - 1] += Task.isCancelled ? " (interrupted)" : " (failed: \(error.localizedDescription))"
             try Task.checkCancellation()
@@ -364,7 +386,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         steps.append(step)
 
         // Three of the last six steps being the same one means it is going in circles.
-        if a.action != .scroll, steps.dropFirst(resumedAt).suffix(6).filter({ $0.action.resembles(a) }).count >= 3 {
+        if a.action != .scroll, steps.dropFirst(resumedAt).suffix(6).filter({ $0.action.resembles(a) }).count >= 3 || (a.action == .fill && steps.dropFirst(resumedAt).suffix(3).filter({ $0.action == a }).count >= 2) {
             if warned { return Ending(text: "I'm going in circles, so I stopped.", finished: false) }
             (warned, rethink, resumedAt) = (true, true, steps.count)
             history.append("You are repeating yourself and it isn't working. Do something different: another control, a shortcut, a menu, or scroll.")

@@ -27,6 +27,10 @@ struct El {
     func text(_ s: String) {}
     func key(_ combo: String) {}
     func scroll(up: Bool) {}
+    func tap(_ p: CGPoint, count: Int, right: Bool) {
+        if let e = els().last(where: { $0.kind != .text && $0.frame.contains(p) }) { click(e.id, count: count, right: right) } else { focus = nil }
+    }
+    func wheel(_ p: CGPoint, up: Bool) { scroll(up: up) }
     func close() { open = false }
 }
 
@@ -35,6 +39,7 @@ struct El {
     let size = CGSize(width: 1512, height: 982)
     var apps: [SimApp] = []  // Front first
     var log: [String] = []
+    var saved: [String: Any] = [:]
     var afterAction: ((Int) -> Void)?
     private(set) var actions = 0
     private(set) var frames: [Data] = []
@@ -61,6 +66,7 @@ struct El {
     /// What accessibility would list: the front window only, and only what can be seen.
     func controls() async -> [Control] {
         guard let w = visible.first else { return [] }
+        await (w as? Site)?.refresh()
         let roles: [El.Kind: String] = [.text: "text", .button: "button", .primary: "button", .danger: "button", .field: "field", .row: "row",
                                         .link: "link", .tab: "tab", .toggle: "switch", .icon: "button"]
         return w.els().filter { $0.named && !$0.label.isEmpty && $0.frame.maxY <= w.frame.height }.map {
@@ -86,10 +92,10 @@ struct El {
                 if !line.isEmpty { visible.first?.text(line) }
             }
         case .key: key((a.text ?? "").lowercased().replacingOccurrences(of: " ", with: ""))
-        case .scroll: let p = try at(); visible.first { $0.frame.contains(p) }?.scroll(up: a.text?.lowercased() == "up")
+        case .scroll: let p = try at(); if let w = visible.first(where: { $0.frame.contains(p) }) { w.wheel(CGPoint(x: p.x - w.frame.minX, y: p.y - w.frame.minY), up: a.text?.lowercased() == "up") }
         case .open_app:
             let want = (a.text ?? "").lowercased().replacingOccurrences(of: ".app", with: "")
-            guard let app = apps.first(where: { $0.app.lowercased() == want }) else { throw ModelError("no app called “\(a.text ?? "")”") }
+            guard let app = apps.first(where: { $0.app.lowercased() == want }) else { throw ModelError("no app called “\(a.text ?? "")” is installed on this Mac") }
             raise(app)
         case .window:
             let verb = (a.text ?? "").lowercased()
@@ -105,7 +111,7 @@ struct El {
             default: throw ModelError("text must be one of minimize, restore, close, front, fullscreen, exit fullscreen")
             }
         case .wait: try await Task.sleep(for: .milliseconds(500))
-        case .ask, .done: break
+        case .fill, .ask, .done: break  // The agent splits fill into a click, select all and typing
         }
         log.append(a.summary)
         afterAction?(actions)
@@ -119,7 +125,7 @@ struct El {
             if i == 0 { w.close() } else if i == 1 { w.minimized = true }
             return
         }
-        if let e = w.els().last(where: { $0.kind != .text && $0.frame.contains(q) }) { w.click(e.id, count: count, right: right) } else { w.focus = nil }
+        w.tap(q, count: count, right: right)
     }
 
     private func key(_ k: String) {
@@ -136,6 +142,7 @@ struct El {
     // MARK: Drawing
 
     func capture(width: Int) async throws -> Shot {
+        for w in visible { await (w as? Site)?.refresh() }
         let h = Int(Double(width) * size.height / size.width), s = Double(width) / size.width
         let g = CGContext(data: nil, width: width, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
                           bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
@@ -178,7 +185,9 @@ struct El {
             fill(CGRect(x: x - 6, y: 12, width: 12, height: 12), front ? c : .lightGray, 6)
         }
         write(w.title.isEmpty ? w.app : w.title, CGPoint(x: 84, y: 10), 13, .semibold, ink)
-        for e in w.els() { draw(e, focused: front && w.focus == e.id, ink: ink, dark: dark) }
+        if let site = w as? Site {
+            site.picture?.draw(in: CGRect(x: 0, y: 36, width: w.frame.width, height: w.frame.height - 36), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+        } else { for e in w.els() { draw(e, focused: front && w.focus == e.id, ink: ink, dark: dark) } }
         g.restoreGState()
     }
 

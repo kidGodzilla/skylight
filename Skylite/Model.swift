@@ -2,7 +2,7 @@ import Foundation
 
 struct Action: Codable, Equatable {
     enum Kind: String, Codable, CaseIterable {
-        case click, double_click, right_click, type, key, scroll, open_app, window, wait, ask, done
+        case click, double_click, right_click, fill, type, key, scroll, open_app, window, wait, ask, done
     }
     var left: String  // What remains, stated before acting
     var action: Kind
@@ -33,6 +33,7 @@ struct Action: Codable, Equatable {
         case .click: return "Click \(target)"
         case .double_click: return "Double-click \(target)"
         case .right_click: return "Right-click \(target)"
+        case .fill: return "Fill in \(target)"
         case .type: return "Type \(quoted)"
         case .key: return "Press \(text ?? "")"
         case .scroll: return "Scroll \(text?.lowercased() == "up" ? "up" : "down")"
@@ -48,7 +49,7 @@ struct Action: Codable, Equatable {
 
     var summary: String {
         var s = action.rawValue
-        if [.click, .double_click, .right_click, .window].contains(action) { s += " \(target)" }
+        if [.click, .double_click, .right_click, .fill, .window].contains(action) { s += " \(target)" }
         if let x, let y { s += " \(x),\(y)" }
         if let text { s += " “\(text)”" }
         return s
@@ -104,13 +105,16 @@ struct Model {
     static let system = """
     You operate a Mac. Each turn you see the current screen and reply with ONE action as JSON.
     click/double_click/right_click: if it is in the list of controls, give its id and no x,y: that never misses. \
-    Otherwise x,y (0-1000 of image width/height). type: text goes where the cursor is; give the id of a field to put the cursor there first. \
+    Otherwise x,y (0-1000 of image width/height). fill: puts text in a field, replacing what was there, in one step; give the field's id. Best for any field or form: no click or select-all first. \
+    type: text is added where the cursor is; give the id of a field to put the cursor there first. \
     key: text like "cmd+l" or "return"; this is a Mac, so if the user says "control w" or "ctrl c" they mean cmd, except in a terminal. scroll: x,y and text "up" or "down". open_app: text is the app name, always required. \
     window: controls a whole window directly; target is its name from the list of windows, text is always required: one of "minimize", "restore", \
     "close", "front", "fullscreen", "exit fullscreen". Always use it for these instead of clicking a window's buttons or pressing keys. \
     Tabs are not windows. key and type only reach the front window: if the task is about another app, bring its window to the front first. \
-    wait: the screen is still loading. ask: only if you can't continue without the user's answer, or the Task breaks off mid-sentence; say = the question, under 10 words. \
-    done: the task is finished or impossible; say = one short sentence for the user.
+    wait: the screen is still loading. ask: only if you can't continue without the user's answer, the request names one thing but two on screen fit it equally well (two people called Sam), or the Task breaks off mid-sentence; say = the question, under 10 words. \
+    done: the task is finished or impossible; say = one short sentence for the user naming the result ("Design review is now at 3:30"), never just "Done".
+    What you write goes out as the user's own words: write only what you know. No placeholders like "[name]"; leave out a sign-off if you don't know their name.
+    Windows already visited: use what the steps say about them instead of going back to look again.
     Always include risky: true only if this very step does lasting harm if it is wrong AND the user didn't ask for it: \
     it reaches other people, destroys something for good, or loses unsaved work. Placing an order or paying is always risky, even if asked for, until the user said yes to a question naming the price. \
     When risky, say = a short question naming the consequence ("Send this to Sam?"); the user answers in their own words. \
@@ -132,6 +136,7 @@ struct Model {
     A window that left the screen after a minimize or close step means that step worked; don't ask about it.
     If a step caused no visible change, try something different.
     Steps say what they changed ("gone: tab “News”"). If that is what the task wanted, it is finished: don't do it again to something else.
+    Pick the control that does what was asked, not one that does more: if nothing on screen matches, use its menu or shortcut.
     Lists show only part of their contents. Before deciding something isn't there, scroll its list until nothing new appears.
     Never send, submit, post or order the same thing twice. If it is unclear whether it went through, look for proof first \
     (the Sent folder, the order list) or ask.

@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Skylite demo apps</title>
+<link rel="stylesheet" href="kit.css">
+<style>
+body { overflow: auto; } main { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 14px; padding: 24px; max-width: 1120px; width: 100%; margin: 0 auto; flex: none; }
+a { display: grid; gap: 4px; padding: 20px; border: 1px solid var(--line); border-radius: 16px; background: var(--card); color: inherit; text-decoration: none; } a:hover { border-color: var(--soft); } a img { width: 64px; margin-bottom: 10px; }
+</style>
+</head>
+<body>
+<header><h1>Skylite demo apps</h1><button id="reset">Start over</button></header>
+<main>
+<a href="/calendar/"><img src="/calendar/icon.svg" alt=""><b>Daybook</b><span class="soft">Move and edit events</span></a>
+<a href="/music/"><img src="/music/icon.svg" alt=""><b>Needle</b><span class="soft">Find and play a song</span></a>
+<a href="/mail/"><img src="/mail/icon.svg" alt=""><b>Postbox</b><span class="soft">Read, reply and send</span></a>
+<a href="/charts/"><img src="/charts/icon.svg" alt=""><b>Tally</b><span class="soft">Copy a chart into an email</span></a>
+<a href="/shader/"><img src="/shader/icon.svg" alt=""><b>Glint</b><span class="soft">Edit code, watch it change</span></a>
+</main>
+<p class="soft" style="padding: 0 24px; text-align: center">To install one, open it and choose File, then Add to Dock in Safari, or the install button in Chrome.</p>
+<script type="module">
+import { say } from './kit.js'
+document.getElementById('reset').onclick = () => { localStorage.clear(); say('All five apps are back to the start') }
+</script>
+</body>
+</html>

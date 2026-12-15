@@ -1,0 +1,18 @@
+:root { color-scheme: light dark; --bg: light-dark(#f6f5f2, #1b1c1f); --card: light-dark(#fff, #26272b); --ink: light-dark(#1d1d1f, #f3f2ef);
+  --soft: light-dark(#6a6a70, #a5a5ad); --line: light-dark(#dedcd6, #3a3b41); --accent: #2f6df6; --on: #fff; }
+* { box-sizing: border-box; margin: 0; }
+html, body { height: 100%; }
+body { font: 15px/1.45 -apple-system, system-ui, sans-serif; background: var(--bg); color: var(--ink); display: flex; flex-direction: column; overflow: hidden; }
+header { display: flex; align-items: center; gap: 10px; padding: 14px 20px; border-bottom: 1px solid var(--line); flex: none; }
+h1 { font-size: 20px; letter-spacing: -.01em; margin-right: auto; }
+h2 { font-size: 17px; }
+main { flex: 1; min-height: 0; display: flex; }
+button, input, textarea { font: inherit; color: inherit; }
+button { border: 1px solid var(--line); background: var(--card); border-radius: 9px; padding: 8px 14px; min-height: 38px; cursor: pointer; }
+button:hover { border-color: var(--soft); }
+button[aria-pressed=true], button[aria-current=true], .primary { background: var(--accent); border-color: var(--accent); color: var(--on); }
+input, textarea { border: 1px solid var(--line); background: var(--card); border-radius: 9px; padding: 8px 12px; min-height: 38px; }
+:focus-visible { outline: 3px solid color-mix(in srgb, var(--accent) 55%, transparent); outline-offset: 1px; }
+.soft { color: var(--soft); }
+#toast { position: fixed; left: 50%; top: 14px; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 9px 16px; border-radius: 10px; pointer-events: none; }
+#toast:empty { display: none; }

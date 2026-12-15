@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Shader editor</title>
+<link rel="icon" href="icon.svg">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="../kit.css">
+<style>
+:root { --accent: #5f7cff; }
+header > div { display: flex; gap: 4px; } section { width: 46%; display: flex; flex-direction: column; padding: 14px; gap: 8px; } label { font-size: 13px; color: var(--soft); }
+textarea { flex: 1; resize: none; font: 13px/1.5 ui-monospace, Menlo, monospace; } canvas { flex: 1; min-width: 0; height: 100%; background: #000; } #problem { min-height: 22px; font-size: 13px; }
+</style>
+</head>
+<body>
+<header><h1>Glint</h1><div id="looks" role="group" aria-label="Looks"></div><button id="copy" class="primary">Copy picture</button></header>
+<main><section><label for="code">Code</label><textarea id="code" spellcheck="false"></textarea><p id="problem" role="alert"></p></section><canvas id="view" role="img" aria-label="Live preview"></canvas></main>
+<script type="module">
+import { load, save, el, copyPicture } from '../kit.js'
+const LOOKS = { Dawn: ['vec3(0.96, 0.52, 0.22)', 'vec3(0.35, 0.12, 0.38)'], Lagoon: ['vec3(0.20, 0.75, 0.85)', 'vec3(0.05, 0.12, 0.35)'], Moss: ['vec3(0.65, 0.80, 0.35)', 'vec3(0.06, 0.20, 0.16)'] }
+const source = (light, dark) => `// Change a number and watch the picture
+const float SPEED = 1.0;
+const float SCALE = 3.0;
+const float GLOW  = 0.6;
+const vec3 LIGHT = ${light};
+const vec3 DARK  = ${dark};
+
+vec3 paint(vec2 p, float t) {
+  float w = sin(p.x * SCALE + t * SPEED);
+  w += sin(p.y * SCALE * 1.3 - t * SPEED * 0.7);
+  w += sin((p.x + p.y) * SCALE * 0.8 + w);
+  float edge = smoothstep(-1.5, 2.2, w);
+  return mix(DARK, LIGHT, edge) + GLOW * pow(edge, 6.0);
+}`
+let s = load('shader', () => ({ look: 'Lagoon', code: source(...LOOKS.Lagoon) })), program, start = performance.now()
+const $ = q => document.querySelector(q), view = $('#view'), gl = view.getContext('webgl', { preserveDrawingBuffer: true })
+const compile = () => {
+  if (!gl) return $('#problem').textContent = 'This browser has no WebGL, so there is no preview.'
+  const make = (kind, text) => { const x = gl.createShader(kind); gl.shaderSource(x, text); gl.compileShader(x); return x }
+  const f = make(gl.FRAGMENT_SHADER, `precision highp float;uniform vec2 size;uniform float time;\n${s.code}\nvoid main(){vec2 p=(gl_FragCoord.xy*2.-size)/size.y;gl_FragColor=vec4(paint(p,time),1.);}`)
+  if (!gl.getShaderParameter(f, gl.COMPILE_STATUS)) {  // Keep showing the last picture that worked.
+    const m = gl.getShaderInfoLog(f).match(/0:(\d+): (.*)/)
+    return $('#problem').textContent = m ? `Line ${m[1] - 1}: ${m[2]}` : 'This code does not compile.'
+  }
+  $('#problem').textContent = ''
+  program = gl.createProgram()
+  gl.attachShader(program, make(gl.VERTEX_SHADER, 'attribute vec2 a;void main(){gl_Position=vec4(a,0.,1.);}')); gl.attachShader(program, f); gl.linkProgram(program); gl.useProgram(program)
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW)
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(gl.getAttribLocation(program, 'a'), 2, gl.FLOAT, false, 0, 0)
+}
+const frame = () => {
+  const w = view.clientWidth * devicePixelRatio | 0, h = view.clientHeight * devicePixelRatio | 0
+  if (view.width !== w || view.height !== h) { view.width = w; view.height = h }
+  if (program) { gl.viewport(0, 0, w, h); gl.uniform2f(gl.getUniformLocation(program, 'size'), w, h); gl.uniform1f(gl.getUniformLocation(program, 'time'), (performance.now() - start) / 1000); gl.drawArrays(gl.TRIANGLES, 0, 3) }
+  requestAnimationFrame(frame)
+}
+const looks = () => $('#looks').replaceChildren(...Object.keys(LOOKS).map(k => el('button', { 'aria-pressed': k === s.look, onclick: () => { s = { look: k, code: source(...LOOKS[k]) }; $('#code').value = s.code; change() } }, k)))
+const change = () => { save('shader', s); looks(); compile() }
+$('#code').value = s.code
+$('#code').oninput = () => { s.code = $('#code').value; change() }
+$('#copy').onclick = () => copyPicture(view, 'Glint picture')
+change()
+frame()
+</script>
+</body>
+</html>

@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Charts</title>
+<link rel="icon" href="icon.svg">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="../kit.css">
+<style>
+:root { --accent: #0f8a5f; }
+header > div { display: flex; gap: 4px; } main { padding: 20px 28px 0; } canvas { width: 100%; height: 100%; } #words { padding: 10px 28px 22px; font-size: 16px; }
+</style>
+</head>
+<body>
+<header><h1>Tally</h1><div id="metric" role="group" aria-label="Metric"></div><div id="span" role="group" aria-label="Period"></div><button id="copy" class="primary">Copy chart</button></header>
+<main><canvas id="chart" role="img"></canvas></main><p id="words"></p>
+<script type="module">
+import { load, save, el, copyPicture } from '../kit.js'
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+const DATA = { Revenue: [41, 44, 52, 49, 55, 58, 61, 74, 68, 72, 79, 83], Signups: [310, 290, 355, 402, 380, 441, 470, 455, 512, 498, 560, 601], Refunds: [9, 12, 8, 7, 11, 6, 8, 5, 9, 7, 6, 4] }
+const unit = { Revenue: v => `$${v}k`, Signups: v => `${v}`, Refunds: v => `$${v}k` }
+let s = load('charts', () => ({ metric: 'Revenue', span: 'Year' }))
+const $ = q => document.querySelector(q), name = () => `${s.span === 'Year' ? '2026' : s.span} ${s.metric.toLowerCase()} chart`
+const draw = () => {
+  save('charts', s)
+  for (const [id, all] of [['metric', Object.keys(DATA)], ['span', ['Year', 'Q1', 'Q2', 'Q3', 'Q4']]])
+    $('#' + id).replaceChildren(...all.map(v => el('button', { 'aria-pressed': s[id] === v, onclick: () => { s[id] = v; draw() } }, v)))
+  const from = s.span === 'Year' ? 0 : (s.span[1] - 1) * 3, n = s.span === 'Year' ? 12 : 3, v = DATA[s.metric].slice(from, from + n), m = MONTHS.slice(from, from + n)
+  const c = $('#chart'), box = c.parentElement.getBoundingClientRect(), w = box.width - 56, h = box.height - 20, k = 2
+  c.width = w * k; c.height = h * k
+  const g = c.getContext('2d'), css = getComputedStyle(document.body), ink = css.color, top = Math.max(...v), best = v.indexOf(top)
+  g.scale(k, k)
+  g.fillStyle = css.backgroundColor; g.fillRect(0, 0, w, h)
+  g.fillStyle = ink; g.font = '600 17px system-ui'; g.textAlign = 'left'; g.fillText(`${s.metric}, ${s.span === 'Year' ? '2026' : s.span + ' 2026'}`, 0, 18)
+  const gap = w / n, bar = Math.min(gap * .62, 120), base = h - 30, tall = base - 66
+  v.forEach((x, i) => {
+    const y = base - x / top * tall, left = gap * i + (gap - bar) / 2
+    g.globalAlpha = i === best ? 1 : .5
+    g.fillStyle = '#0f8a5f'; g.beginPath(); g.roundRect(left, y, bar, base - y, [5, 5, 0, 0]); g.fill()
+    g.globalAlpha = 1; g.fillStyle = ink; g.textAlign = 'center'
+    g.font = '600 14px system-ui'; g.fillText(unit[s.metric](x), left + bar / 2, y - 8)
+    g.font = '14px system-ui'; g.fillText(m[i], left + bar / 2, h - 8)
+  })
+  const words = `${m[best]} was the highest at ${unit[s.metric](top)}. Total: ${unit[s.metric](v.reduce((a, b) => a + b))}.`
+  $('#words').textContent = words
+  c.setAttribute('aria-label', `${name()}. ${words}`)
+}
+$('#copy').onclick = () => copyPicture($('#chart'), name())
+addEventListener('resize', draw)
+draw()
+</script>
+</body>
+</html>

@@ -31,10 +31,10 @@ enum Hands {
                 p.terminationHandler = { c.resume(returning: $0.terminationStatus) }
                 do { try p.run() } catch { p.terminationHandler = nil; c.resume(throwing: error) }
             }
-            if code != 0 { throw ModelError("no app called “\(a.text ?? "")”") }
+            if code != 0 { throw ModelError("no app called “\(a.text ?? "")” is installed on this Mac") }
         case .window: try await Desk.perform(a.text ?? "", on: a.target)
         case .wait: try await Task.sleep(for: .milliseconds(500))
-        case .ask, .done: break
+        case .fill, .ask, .done: break  // The agent splits fill into a click, select all and typing
         }
     }
 

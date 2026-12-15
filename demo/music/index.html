@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Music</title>
+<link rel="icon" href="icon.svg">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="../kit.css">
+<style>
+:root { --accent: #7a3ff2; }
+#find { width: 280px; } #list { flex: 1; overflow: auto; padding: 10px 14px; }
+.song { display: grid; grid-template-columns: 48px 1fr 1fr 60px; align-items: center; gap: 14px; width: 100%; text-align: left; background: none; border-color: transparent; padding: 7px 10px; }
+.song[aria-current=true] { background: color-mix(in srgb, var(--accent) 16%, transparent); color: inherit; border-color: transparent; }
+.art { width: 46px; height: 46px; border-radius: 8px; } .song b { font-weight: 600; }
+footer { display: flex; align-items: center; gap: 8px; padding: 14px 20px; border-top: 1px solid var(--line); background: var(--card); } footer div { margin-right: auto; }
+</style>
+</head>
+<body>
+<header><h1>Needle</h1><input id="find" type="search" placeholder="Search songs and artists" aria-label="Search songs and artists"></header>
+<main><div id="list"></div></main>
+<footer><div><h2 id="now">Nothing playing</h2><p id="who" class="soft">Pick a song</p></div><button id="back">Previous</button><button id="play" class="primary">Play</button><button id="next">Next</button></footer>
+<script type="module">
+import { load, save, el } from '../kit.js'
+const songs = [  // Made-up songs, each a short tune the browser plays itself
+  ['Paper Lanterns', 'Olive Harbor', 'Ambient', 72, [0, 7, 12, 16]], ['Night Bus Home', 'The Quiet Tenants', 'Jazz', 96, [0, 3, 7, 10]], ['Copper Wire', 'Static Garden', 'Electronic', 124, [0, 5, 7, 12]],
+  ['Slow Orbit', 'Olive Harbor', 'Ambient', 64, [0, 4, 7, 11]], ['Blue Awning', 'Margo Finch Trio', 'Jazz', 108, [0, 4, 9, 14]], ['Ferris Wheel', 'Little Transit', 'Pop', 118, [0, 4, 7, 12]],
+  ['Juniper', 'Little Transit', 'Pop', 104, [0, 2, 7, 9]], ['Rain Check', 'Margo Finch Trio', 'Jazz', 88, [0, 3, 8, 10]], ['Terminal B', 'Static Garden', 'Electronic', 130, [0, 3, 7, 15]],
+  ['Second Breakfast', 'The Quiet Tenants', 'Folk', 92, [0, 4, 7, 9]], ['Long Division', 'Static Garden', 'Electronic', 112, [0, 7, 10, 14]], ['Tidewater', 'Olive Harbor', 'Ambient', 60, [0, 5, 9, 12]]
+].map(([title, artist, kind, bpm, notes], id) => ({ id, title, artist, kind, bpm, notes, long: 150 + id * 17 % 90 }))
+let state = { at: null, playing: false }, shown = songs, audio, timer
+const $ = s => document.querySelector(s)
+const tune = () => {
+  clearInterval(timer)
+  if (!state.playing || window.MUTE) return
+  audio ??= new AudioContext()
+  audio.resume()
+  const s = songs[state.at], beat = 60 / s.bpm
+  let n = 0
+  const note = () => {
+    const step = s.notes[(n * 3 + (n >> 2)) % 4] + [0, 5, -3, 2][(n >> 3) % 4], o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime
+    o.type = s.kind === 'Electronic' ? 'sawtooth' : s.kind === 'Ambient' ? 'sine' : 'triangle'
+    o.frequency.value = 220 * 2 ** (step / 12)
+    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(s.kind === 'Electronic' ? .04 : .12, t + .02); g.gain.exponentialRampToValueAtTime(.0005, t + beat * 1.8)
+    o.connect(g).connect(audio.destination); o.start(t); o.stop(t + beat * 2); n++
+  }
+  note()
+  timer = setInterval(note, beat * 500)
+}
+const draw = () => {
+  const q = $('#find').value.trim().toLowerCase()
+  shown = songs.filter(s => !q || `${s.title} ${s.artist} ${s.kind}`.toLowerCase().includes(q))
+  $('#list').replaceChildren(...shown.map(s => el('button', { className: 'song', 'aria-label': `${s.title} by ${s.artist}, ${s.kind}`, 'aria-current': s.id === state.at, onclick: () => start(s.id) },
+    el('span', { className: 'art', style: `background:linear-gradient(${s.id * 47}deg, hsl(${s.id * 67 % 360} 65% 62%), hsl(${s.id * 67 % 360 + 50} 70% 38%))` }),
+    el('span', {}, el('b', {}, s.title), el('br'), el('span', { className: 'soft' }, s.artist)), el('span', { className: 'soft' }, s.kind), el('span', { className: 'soft' }, `${Math.floor(s.long / 60)}:${String(s.long % 60).padStart(2, '0')}`))),
+    shown.length ? null : el('p', { className: 'soft', style: 'padding:20px' }, 'No songs match that search.'))
+  const s = songs[state.at]
+  $('#now').textContent = s ? s.title : 'Nothing playing'
+  $('#who').textContent = s ? `${s.artist}, ${state.playing ? 'playing' : 'paused'}` : 'Pick a song'
+  $('#play').textContent = state.playing ? 'Pause' : 'Play'
+  save('music', { ...state, title: s?.title })
+}
+const start = id => { state = { at: id, playing: true }; draw(); tune() }
+const jump = by => start(((state.at ?? -1) + by + songs.length) % songs.length)
+$('#find').oninput = draw
+$('#find').onkeydown = e => { if (e.key === 'Enter' && shown[0]) start(shown[0].id) }
+$('#play').onclick = () => { if (state.at == null) return start(shown[0]?.id ?? 0); state.playing = !state.playing; draw(); tune() }
+$('#next').onclick = () => jump(1); $('#back').onclick = () => jump(-1)
+draw()
+</script>
+</body>
+</html>

@@ -12,17 +12,18 @@ struct Control {
     static func change(from old: [Control], to new: [Control]) -> String {
         guard !old.isEmpty, !new.isEmpty else { return "" }
         func key(_ c: Control) -> String { c.role + "|" + c.label }
-        func say(_ c: Control) -> String { c.role + " “" + c.label.prefix(60).replacingOccurrences(of: "\n", with: " ") + "”" }
+        func say(_ c: Control) -> String { c.role + " “" + c.label.prefix(c.role == "text" ? 220 : 60).replacingOccurrences(of: "\n", with: " ") + "”" }
         let before = Dictionary(old.map { (key($0), $0) }, uniquingKeysWith: { a, _ in a }), after = Dictionary(new.map { (key($0), $0) }, uniquingKeysWith: { a, _ in a })
         let gone = old.filter { !$0.label.isEmpty && after[key($0)] == nil }, came = new.filter { !$0.label.isEmpty && before[key($0)] == nil }
         let set = new.filter { c in before[key(c)].map { $0.value != c.value } ?? false }
         func list(_ title: String, _ c: [String]) -> String { c.isEmpty ? "" : "; \(title): " + c.prefix(4).joined(separator: ", ") + (c.count > 4 ? " and \(c.count - 4) more" : "") }
-        return list("gone", gone.map(say)) + list("new", came.map(say)) + list("now", set.map { say($0) + " = " + ($0.value.isEmpty ? "empty" : String($0.value.prefix(60))) })
+        return list("gone", gone.map(say)) + list("new", came.map(say)) + list("now", set.map { say($0) + " = " + ($0.value.isEmpty ? "empty" : String($0.value.prefix(60)).replacingOccurrences(of: "\n", with: " ")) })
+            + (new.first { $0.focused }.flatMap { f in old.first { $0.focused }.map { key($0) == key(f) } ?? false ? nil : "; typing now goes to: " + say(f) } ?? "")
     }
 
     var line: String {
         var s = role + " " + (label.isEmpty ? "unnamed" : "\"\(label.prefix(role == "text" ? 160 : 70).replacingOccurrences(of: "\n", with: " "))\"")
-        if !value.isEmpty { s += " = " + value.prefix(120).replacingOccurrences(of: "\n", with: " / ") }
+        if !value.isEmpty { s += " = " + value.prefix(focused || value.contains("\n") ? 1500 : 120).replacingOccurrences(of: "\n", with: " / ") }
         return focused ? s + " (typing goes here)" : s
     }
 }

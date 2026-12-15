@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Calendar</title>
+<link rel="icon" href="icon.svg">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="../kit.css">
+<style>
+:root { --accent: #d9482b; }
+#week { flex: 1; display: grid; grid-template-columns: 58px repeat(5, 1fr); grid-template-rows: 40px 1fr; min-width: 0; }
+.day { padding: 9px 10px; border-left: 1px solid var(--line); border-bottom: 1px solid var(--line); font-weight: 600; }
+.col { position: relative; border-left: 1px solid var(--line); background: repeating-linear-gradient(transparent 0 calc(10% - 1px), var(--line) calc(10% - 1px) 10%); }
+.hours { position: relative; color: var(--soft); font-size: 12px; }
+.hours span { position: absolute; right: 8px; translate: 0 2px; }
+.event { position: absolute; left: 4px; right: 4px; padding: 5px 8px; text-align: left; overflow: hidden; border: 0; border-left: 4px solid var(--accent); border-radius: 6px; min-height: 0; line-height: 1.25; font-size: 13px;
+  background: color-mix(in srgb, var(--accent) 17%, var(--card)); touch-action: none; }
+.event b { display: block; }
+.event.drag { opacity: .7; z-index: 2; }
+form { width: 270px; flex: none; border-left: 1px solid var(--line); padding: 18px; display: grid; gap: 14px; align-content: start; background: var(--card); }
+form[hidden] { display: none; }
+label { display: grid; gap: 4px; font-size: 13px; color: var(--soft); } label input { color: var(--ink); font-size: 15px; }
+#days { display: flex; gap: 4px; } #days button { padding: 6px 0; flex: 1; font-size: 13px; }
+.row { display: flex; gap: 6px; } .row button { padding: 8px 12px; } #problem { color: var(--accent); font-size: 13px; }
+</style>
+</head>
+<body>
+<header><h1>December 14 – 18</h1><button id="new">New event</button></header>
+<main><div id="week"></div>
+<form id="edit" hidden aria-label="Edit event">
+  <h2>Edit event</h2>
+  <label>Title <input name="title" autocomplete="off"></label>
+  <div id="days" role="group" aria-label="Day"></div>
+  <label>Starts <input name="start" autocomplete="off"></label>
+  <label>Ends <input name="end" autocomplete="off"></label>
+  <p id="problem" role="alert"></p>
+  <div class="row"><button class="primary" type="submit">Save</button><button type="button" id="remove">Delete</button><button type="button" id="cancel">Cancel</button></div>
+</form></main>
+<script type="module">
+import { load, save, el, say } from '../kit.js'
+const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'], FIRST = 8, HOURS = 10
+const fresh = () => [
+  { id: 1, title: 'Team breakfast', day: 0, start: 9, end: 10 }, { id: 2, title: 'Dentist', day: 1, start: 15, end: 16 },
+  { id: 3, title: 'Lunch with Kate', day: 2, start: 12, end: 13 }, { id: 4, title: 'Design review', day: 3, start: 14, end: 15.5 },
+  { id: 5, title: 'Budget call', day: 3, start: 10, end: 11 }, { id: 6, title: 'Demo rehearsal', day: 4, start: 11, end: 12 }]
+let events = load('calendar', fresh), editing = null, day = 0, was = 0
+const $ = s => document.querySelector(s), form = $('#edit')
+const clock = t => `${(Math.floor(t) + 11) % 12 + 1}:${String(Math.round(t % 1 * 60)).padStart(2, '0')} ${t >= 12 ? 'PM' : 'AM'}`
+const parse = s => {
+  const m = s.trim().match(/^(\d{1,2})(?::(\d{2}))?\s*([ap])?\.?m?\.?$/i)
+  if (!m) return NaN
+  let h = +m[1]
+  if (m[3]) h = h % 12 + (m[3].toLowerCase() === 'p' ? 12 : 0); else if (h < FIRST) h += 12
+  return h + (+m[2] || 0) / 60
+}
+const draw = () => {
+  save('calendar', events)
+  const week = $('#week')
+  week.replaceChildren(el('div', { className: 'day', style: 'border-left:0' }), ...DAYS.map((d, i) => el('div', { className: 'day' }, `${d.slice(0, 3)} ${14 + i}`)),
+    el('div', { className: 'hours' }, ...Array.from({ length: HOURS }, (_, i) => el('span', { style: `top:${i * 10}%` }, clock(FIRST + i).replace(':00', '')))),
+    ...DAYS.map((name, i) => el('div', { className: 'col' }, ...events.filter(e => e.day === i).map(e => {
+      const b = el('button', { className: 'event', style: `top:${(e.start - FIRST) * 10}%;height:calc(${(e.end - e.start) * 10}% - 3px)`,
+        'aria-label': `${e.title}, ${name} ${clock(e.start)} to ${clock(e.end)}`, onpointerdown: p => drag(p, e, b) }, el('b', {}, e.title), `${clock(e.start)} – ${clock(e.end)}`)
+      b.addEventListener('click', () => { if (!b.moved) open(e) })
+      return b
+    }))))
+}
+const drag = (p, e, b) => {
+  const col = b.parentElement.getBoundingClientRect(), x = p.clientX, y = p.clientY
+  b.moved = false
+  const at = q => ({ day: Math.max(0, Math.min(4, e.day + Math.round((q.clientX - x) / col.width))),
+    start: Math.max(FIRST, Math.min(FIRST + HOURS - (e.end - e.start), e.start + Math.round((q.clientY - y) / col.height * HOURS * 2) / 2)) })
+  const move = q => {
+    if (Math.hypot(q.clientX - x, q.clientY - y) < 6 && !b.moved) return
+    b.moved = true
+    b.classList.add('drag')
+    b.style.transform = `translate(${q.clientX - x}px, ${q.clientY - y}px)`
+  }
+  const up = q => {
+    removeEventListener('pointermove', move)
+    if (!b.moved) return
+    const to = at(q), long = e.end - e.start
+    Object.assign(e, { day: to.day, start: to.start, end: to.start + long })
+    draw()
+    say(`${e.title} moved to ${DAYS[e.day]}, ${clock(e.start)}`)
+  }
+  addEventListener('pointermove', move)
+  addEventListener('pointerup', up, { once: true })
+}
+const open = e => {
+  editing = e
+  day = e.day
+  was = e.start
+  form.hidden = false
+  form.elements.title.value = e.title
+  form.start.value = clock(e.start); form.end.value = clock(e.end)
+  $('#problem').textContent = ''
+  pick()
+}
+const pick = () => $('#days').replaceChildren(...DAYS.map((d, i) => el('button', { type: 'button', 'aria-label': d, 'aria-pressed': i === day, onclick: () => { day = i; pick() } }, d.slice(0, 3))))
+form.start.addEventListener('change', () => {  // Moving the start keeps the length.
+  const from = was, to = parse(form.start.value), end = parse(form.end.value)
+  if (to >= 0 && end > from) form.end.value = clock(Math.min(FIRST + HOURS, to + end - from))
+  if (to >= 0) { form.start.value = clock(to); was = to }
+})
+for (const i of form.querySelectorAll('input')) { i.addEventListener('focus', () => i.select()); i.addEventListener('click', () => i.select()) }
+form.addEventListener('submit', p => {
+  p.preventDefault()
+  document.activeElement.blur()
+  const start = parse(form.start.value), end = parse(form.end.value)
+  if (!(start >= FIRST && end <= FIRST + HOURS && end > start)) return $('#problem').textContent = 'Use times between 8 AM and 6 PM, with the end after the start.'
+  Object.assign(editing, { title: form.elements.title.value || 'Untitled', day, start, end })
+  if (!events.includes(editing)) events.push(editing)
+  form.hidden = true
+  draw()
+  say(`${editing.title} saved for ${DAYS[day]}, ${clock(start)}`)
+})
+$('#remove').onclick = () => { events = events.filter(e => e !== editing); form.hidden = true; draw(); say('Event deleted') }
+$('#cancel').onclick = () => form.hidden = true
+$('#new').onclick = () => { open({ id: Date.now(), title: '', day: 0, start: 9, end: 10 }); form.elements.title.focus() }
+draw()
+</script>
+</body>
+</html>

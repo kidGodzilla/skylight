@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Mail</title>
+<link rel="icon" href="icon.svg">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="../kit.css">
+<style>
+:root { --accent: #1f7ae0; }
+nav { width: 130px; padding: 12px 8px; display: grid; gap: 4px; align-content: start; border-right: 1px solid var(--line); } nav button { text-align: left; border-color: transparent; background: none; }
+#list { width: 290px; overflow: auto; border-right: 1px solid var(--line); flex: none; }
+.item { display: block; width: 100%; text-align: left; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: none; padding: 11px 14px; }
+.item[aria-current=true] { background: color-mix(in srgb, var(--accent) 16%, transparent); color: inherit; } .item b, .item span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+article { flex: 1; overflow: auto; padding: 20px 24px; display: flex; flex-direction: column; gap: 12px; min-width: 0; } article p { max-width: 62ch; white-space: pre-line; }
+.row { display: flex; gap: 8px; } #body { border: 1px solid var(--line); border-radius: 9px; background: var(--card); padding: 12px; min-height: 190px; flex: 1; white-space: pre-wrap; overflow: auto; } #body img { max-width: 340px; display: block; margin: 8px 0; border-radius: 6px; }
+</style>
+</head>
+<body>
+<header><h1>Postbox</h1><button id="write">Write</button></header>
+<main><nav id="folders" aria-label="Folders"></nav><div id="list"></div><article id="read"></article></main>
+<script type="module">
+import { load, save, el, say, clip } from '../kit.js'
+const fresh = () => ({ folder: 'Inbox', open: null, draft: null, mail: [
+  { id: 1, folder: 'Inbox', from: 'Mina Alvarez', subject: 'Thursday review', body: 'Can we push the design review to 3:30 on Thursday? Theo is stuck on a train until three.\n\nMina' },
+  { id: 2, folder: 'Inbox', from: 'Theo Brandt', subject: 'Q3 numbers for the board', body: 'The board pack goes out tonight. Could you send me the Q3 revenue chart, plus a line on which month was strongest?\n\nTheo' },
+  { id: 3, folder: 'Inbox', from: 'Harbor Coffee', subject: 'Your beans are on the way', body: 'Order 5518 ships tomorrow. Two bags of Harbor Blend, $38.00 in total.' },
+  { id: 4, folder: 'Inbox', from: 'Kate Osei', subject: 'Lunch Wednesday?', body: 'Still on for Wednesday at noon? I booked the place on Juniper Street.' },
+  { id: 5, folder: 'Inbox', from: 'Studio Newsletter', subject: 'Ten shader tricks', body: 'This week: soft glows, cheap noise and warped gradients.' },
+  { id: 6, folder: 'Inbox', from: 'Ravi Menon', subject: 'Glint background', body: 'Love the new background. Could it be a bit slower and warmer, more orange than blue?' }] })
+let s = load('mail', fresh)
+const $ = q => document.querySelector(q)
+const go = change => { Object.assign(s, change); draw() }
+const move = (m, folder) => { m.folder = folder; go({ open: null }); say(`Moved to ${folder}`) }
+const compose = (to = '', subject = '') => { go({ draft: { to, subject, html: '' } }); (to ? $('#body') : $('#to')).focus() }
+const picture = () => { const c = clip(); if (c) { $('#body').append(el('img', { src: c.url, alt: c.name }), el('br')); keep(); say(`${c.name} added`) } }
+const keep = () => { s.draft = { to: $('#to').value, subject: $('#subject').value, html: $('#body').innerHTML }; save('mail', s) }
+const draw = () => {
+  save('mail', s)
+  $('#folders').replaceChildren(...['Inbox', 'Sent', 'Archive', 'Trash'].map(f => el('button', { 'aria-current': f === s.folder, onclick: () => go({ folder: f, open: null, draft: null }) }, f)))
+  $('#list').replaceChildren(...s.mail.filter(m => m.folder === s.folder).map(m => el('button', { className: 'item', 'aria-label': `${m.from}: ${m.subject}`, 'aria-current': m.id === s.open, onclick: () => go({ open: m.id, draft: null }) },
+    el('b', {}, m.from), el('span', {}, m.subject), el('span', { className: 'soft' }, m.body.slice(0, 60)))))
+  const m = s.mail.find(m => m.id === s.open), r = $('#read')
+  if (s.draft) {
+    const body = el('div', { id: 'body', contentEditable: 'true', role: 'textbox', 'aria-multiline': 'true', 'aria-label': 'Message', innerHTML: s.draft.html, oninput: keep })
+    body.addEventListener('paste', e => { if ([...e.clipboardData.items].some(i => i.type.startsWith('image/')) && clip()) { e.preventDefault(); picture() } })
+    r.replaceChildren(el('h2', {}, 'New message'), el('input', { id: 'to', placeholder: 'To', 'aria-label': 'To', value: s.draft.to, oninput: keep }), el('input', { id: 'subject', placeholder: 'Subject', 'aria-label': 'Subject', value: s.draft.subject, oninput: keep }), body,
+      el('div', { className: 'row' }, el('button', { className: 'primary', onclick: send }, 'Send'), el('button', { onclick: picture }, 'Insert copied picture'), el('button', { onclick: () => go({ draft: null }) }, 'Discard')))
+  } else if (m) {
+    r.replaceChildren(el('h2', {}, m.subject), el('p', { className: 'soft' }, m.to ? `To ${m.to}` : `From ${m.from}`), m.html ? el('div', { innerHTML: m.html, id: 'sent' }) : el('p', {}, m.body),
+      el('div', { className: 'row' }, el('button', { onclick: () => compose(m.from, `Re: ${m.subject}`) }, 'Reply'), el('button', { onclick: () => move(m, 'Archive') }, 'Archive'), el('button', { onclick: () => move(m, 'Trash') }, 'Delete')))
+  } else r.replaceChildren(el('p', { className: 'soft' }, 'Choose a message to read it.'))
+}
+const send = () => {
+  keep()
+  if (!s.draft.to.trim()) return say('Add someone to send it to')
+  const { to, subject, html } = s.draft
+  s.mail.push({ id: Date.now(), folder: 'Sent', from: `To ${to}`, to, subject, html, body: $('#body').innerText })
+  go({ draft: null }); say(`Sent to ${to}`)
+}
+$('#write').onclick = () => compose()
+draw()
+</script>
+</body>
+</html>

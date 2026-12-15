@@ -1,0 +1,18 @@
+{
+  "name": "Postbox",
+  "short_name": "Postbox",
+  "id": "/mail/",
+  "start_url": "/mail/",
+  "scope": "/mail/",
+  "display": "standalone",
+  "background_color": "#f6f5f2",
+  "theme_color": "#1f7ae0",
+  "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

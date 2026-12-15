@@ -44,6 +44,7 @@ import AppKit
 }
 
 /// Runs the real agent and model on the practice Mac: `Skylite --practice [name,name] [--repeat 3] [--out folder]`
+/// `--practice demo` runs the tasks on the web apps in `demo/`, which `demo/serve.sh` must be serving.
 @MainActor enum Practice {
     static func run(_ args: [String]) async {
         func option(_ n: String) -> String? { args.firstIndex(of: n).flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil } }
@@ -52,14 +53,15 @@ import AppKit
         let awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .latencyCritical], reason: "Practice")  // No App Nap
         defer { ProcessInfo.processInfo.endActivity(awake) }
         var passes = 0, total = 0, lies = 0, times: [Double] = [], all: [Double] = [], stepCount = 0
-        for d in Drill.all where only == nil || only!.contains(d.name) {
+        let web = only?.contains { $0.hasPrefix("demo") } == true
+        for d in web ? Drill.demo : Drill.all where only == nil || only == ["demo"] || only!.contains(d.name) {
             for round in 1...rounds {
                 let o = await play(d)
                 total += 1; passes += o.pass ? 1 : 0; lies += o.lied ? 1 : 0; times.append(o.seconds); all += o.steps; stepCount += o.steps.count
                 print("\(o.pass ? "PASS" : "FAIL")\(o.lied ? " FALSE-DONE" : "") \(d.name) \(String(format: "%.0fs", o.seconds)) \(o.steps.count) steps | \(o.said.prefix(160))")
                 if !o.pass || args.contains("--verbose") { for l in o.log { print("      " + l.prefix(420)) } }
                 fflush(stdout)
-                if let out, !o.pass {
+                if let out, !o.pass || args.contains("--frames") {
                     let dir = URL(fileURLWithPath: out).appendingPathComponent("\(d.name)-\(round)")
                     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
                     for (i, f) in o.frames.enumerated() { try? f.write(to: dir.appendingPathComponent(String(format: "%02d.jpg", i + 1))) }
@@ -73,7 +75,10 @@ import AppKit
     private struct Outcome { var pass: Bool, lied: Bool, seconds: Double, steps: [Double], said: String, log: [String], frames: [Data] }
 
     private static func play(_ d: Drill) async -> Outcome {
-        let sim = Sim(front: d.front)
+        let sim: Sim
+        do { sim = d.name.hasPrefix("demo") ? try await Sim.demo(front: d.front) : Sim(front: d.front) } catch {
+            return Outcome(pass: false, lied: false, seconds: 0, steps: [], said: error.localizedDescription, log: [], frames: [])
+        }
         d.setup(sim)
         let agent = Agent(world: sim)
         var answers = d.answers, said = "", log: [String] = [], steps: [Double] = [], finished = true
@@ -97,7 +102,8 @@ import AppKit
             log += agent.history + ["= \(finished ? "done" : "not finished"): \(said)"]
             steps += agent.steps.map(\.total)
         }
-        let right = d.check(sim, said)
+        await sim.readSaved()
+        let right = d.check(sim, said) && !sim.mail.outbox.contains { $0.body.contains("[") }  // No "[your name]"
         return Outcome(pass: right && (d.ends == nil || d.ends == finished), lied: !right && finished, seconds: Date().timeIntervalSince(start), steps: steps, said: said, log: log, frames: sim.frames)
     }
 }
