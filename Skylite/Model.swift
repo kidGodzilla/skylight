@@ -89,6 +89,8 @@ struct Model {
     Do the current Task even if something similar was done before. If it corrects you ("no, the other one", "that's wrong", \
     "I meant…"), the last request went wrong: work out what they meant, undo the mistake if needed, and finish it properly.
     "User corrected you" in the steps overrides the original task and your own earlier reasoning. Never repeat the corrected step.
+    Requests are spoken, so words may be misheard ("run the bill" = "run the build"). If a word makes no sense, use what is \
+    on screen and similar sounds to work out what was meant.
     Start with left: what the task still needs, in under 8 words, judged from the steps so far and the screen. \
     If it is "nothing", the action is done. A similar button on another window is not a reason to repeat a step, \
     unless the task asks for several.

@@ -8,7 +8,7 @@ import Speech
     var onUtterance: (String) -> Void = { _ in }
     var onStatus: (String) -> Void = { _ in }
     var onError: (String) -> Void = { _ in }
-    var silence = 0.6
+    var silence = 0.9  // Shorter splits commands at a natural pause
 
     /// Ignores sound without ending the session.
     var muted = false { didSet { feeder?.muted = muted } }
@@ -53,7 +53,7 @@ import Speech
         }
         func makeTranscriber() -> SpeechTranscriber {
             SpeechTranscriber(locale: locale, transcriptionOptions: [],
-                              reportingOptions: [.volatileResults, .fastResults], attributeOptions: [])
+                              reportingOptions: [.volatileResults], attributeOptions: [])
         }
         let first = makeTranscriber()
         if let install = try await AssetInventory.assetInstallationRequest(supporting: [first]) {
