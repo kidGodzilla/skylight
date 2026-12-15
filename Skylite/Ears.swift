@@ -10,6 +10,9 @@ import Speech
     var onError: (String) -> Void = { _ in }
     var silence = 0.6
 
+    /// How loud the voice is right now, 0 to 1.
+    var level: Float { feeder?.level ?? 0 }
+
     /// Ignores sound without ending the session.
     var muted = false { didSet { feeder?.muted = muted } }
 
@@ -148,7 +151,10 @@ final class Feeder: @unchecked Sendable {
     private var out: AsyncStream<AnalyzerInput>.Continuation?
     private let converter: AVAudioConverter
     private let lock = NSLock()
-    private var heard = false, lastLoud = Date(), floor: Float = 0.01
+    private var heard = false, lastLoud = Date(), floor: Float = 0.01, meter: Float = 0
+
+    /// Level over the noise floor, 0 to 1, with a short decay.
+    var level: Float { lock.withLock { silenced ? 0 : meter } }
 
     private var silenced = false
     var muted: Bool {
@@ -169,6 +175,8 @@ final class Feeder: @unchecked Sendable {
         lock.withLock {
             floor = level < floor ? max(level, 0.0005) : min(floor * 1.005, 0.05)
             if level > max(floor * 3, 0.003) { (heard, lastLoud) = (true, Date()) }
+            let over = 20 * log10(max(level, 1e-6) / max(floor, 1e-6))
+            meter = max(min(max((over - 6) / 22, 0), 1), meter * 0.7)
         }
     }
 

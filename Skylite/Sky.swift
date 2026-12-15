@@ -1,0 +1,372 @@
+import AppKit
+import Combine
+import SwiftUI
+
+/// Where the notch is on the main display, the one the agent acts on.
+struct Notch: Equatable {
+    var screen = CGRect(x: 0, y: 0, width: 1512, height: 982)  // AppKit frame
+    var midX: CGFloat = 756
+    var gap: CGFloat = 0       // Width hidden by the physical notch
+    var bar: CGFloat = 28      // Height of the row beside it
+    var real = false
+
+    /// With no notch, a small lip on the top edge stands in for it.
+    var closed: CGSize { real ? CGSize(width: gap, height: bar) : CGSize(width: 132, height: 7) }
+
+    static func read() -> Notch {
+        guard let s = NSScreen.screens.first else { return Notch() }
+        var n = Notch(screen: s.frame, midX: s.frame.midX)
+        if s.safeAreaInsets.top > 0, let l = s.auxiliaryTopLeftArea, let r = s.auxiliaryTopRightArea, r.minX > l.maxX {
+            (n.gap, n.bar, n.midX, n.real) = (r.minX - l.maxX, s.safeAreaInsets.top, (l.maxX + r.minX) / 2, true)
+        } else {
+            let menu = s.frame.maxY - s.visibleFrame.maxY
+            n.bar = menu > 20 && menu < 60 ? menu : 28
+        }
+        return n
+    }
+}
+
+enum Scene { case closed, ready, standby, listening, thinking, acting, paused, asking, approval, done, error }
+enum Drawer { case steps, settings }
+
+/// Takes typing without activating, so the app being driven keeps focus.
+final class Panel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+    override func constrainFrameRect(_ r: NSRect, to screen: NSScreen?) -> NSRect { r }
+}
+
+/// Reports the pointer, also while another app is active.
+final class Host<V: View>: NSHostingView<V> {
+    var onHover: (Bool) -> Void = { _ in }
+    private var area: NSTrackingArea?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let area { removeTrackingArea(area) }
+        let a = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
+        addTrackingArea(a)
+        area = a
+    }
+
+    override func mouseEntered(with e: NSEvent) { onHover(true) }
+    override func mouseExited(with e: NSEvent) { onHover(false) }
+    override func acceptsFirstMouse(for e: NSEvent?) -> Bool { true }
+}
+
+/// Owns the island over the notch and the click-through sheet of light and words under it.
+@MainActor final class Sky: NSObject, ObservableObject, NSWindowDelegate {
+    let agent: Agent
+
+    @Published private(set) var scene = Scene.closed
+    @Published private(set) var notch = Notch.read()
+    @Published private(set) var size = CGSize.zero        // The island as drawn
+    @Published private(set) var hovering = false
+    @Published private(set) var focused = false
+    @Published private(set) var tucked = false            // Faded, letting a click through
+    @Published private(set) var reduceMotion = false
+    @Published private(set) var contrast = false
+    @Published var drawer: Drawer? { didSet { refresh() } }
+
+    var expanded: Bool { hovering || focused || drawer != nil }
+
+    private(set) var panel: Panel!
+    private(set) var sheet: NSWindow!
+    private(set) var light: Light!
+    private(set) var notesHost: NSView!
+    private var layout = NoteLayout(bounds: .zero, island: .zero)
+    private var bag: Set<AnyCancellable> = []
+    private var shrink: DispatchWorkItem?
+    private var leave: DispatchWorkItem?
+    private var queued = false
+    private var result = false, resultTurn = 0
+    private var heard = false, lastHeard = Date.distantPast
+    private var meter: Timer?
+    private let margin: CGFloat = 14  // Room for the spring to overshoot
+
+    init(agent: Agent) {
+        self.agent = agent
+        super.init()
+        size = notch.closed
+        readAccessibility()
+
+        panel = Panel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 2)
+        panel.delegate = self
+        panel.becomesKeyOnlyIfNeeded = true
+        style(panel)
+        let host = Host(rootView: Island(sky: self, agent: agent))
+        host.sizingOptions = []
+        host.onHover = { [weak self] in self?.hover($0) }
+        panel.contentView = host
+
+        sheet = NSWindow(contentRect: notch.screen, styleMask: .borderless, backing: .buffered, defer: false)
+        sheet.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 1)
+        sheet.ignoresMouseEvents = true
+        style(sheet)
+        let root = NSView(frame: CGRect(origin: .zero, size: notch.screen.size))
+        light = Light(frame: root.bounds)
+        light.level = { [weak agent] in agent?.level ?? 0 }
+        light.onDark = { [weak self] in self?.dark() }
+        let notes = NSHostingView(rootView: NotesView(sky: self, agent: agent))
+        notes.sizingOptions = []
+        notesHost = notes
+        for v in [light!, notes] {
+            v.frame = root.bounds
+            v.autoresizingMask = [.width, .height]
+            root.addSubview(v)
+        }
+        sheet.contentView = root
+
+        place()
+        panel.orderFrontRegardless()
+
+        // Re-ordering drops key status, so typed text reaches the target app and not the island.
+        agent.beforeRun = { [weak self] in self?.dropKey() }
+        // The phase arrives just before the click it announces, so this can't wait for the next refresh.
+        agent.$phase.sink { [weak self] in self?.tuck(for: $0) }.store(in: &bag)
+        agent.objectWillChange.sink { [weak self] in self?.queue() }.store(in: &bag)
+        let nc = NotificationCenter.default
+        nc.addObserver(self, selector: #selector(screensChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(accessibilityChanged),
+                                                          name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
+        refresh()
+    }
+
+    private func style(_ w: NSWindow) {
+        w.isOpaque = false
+        w.backgroundColor = .clear
+        w.hasShadow = false
+        w.hidesOnDeactivate = false
+        w.isReleasedWhenClosed = false
+        w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+    }
+
+    // MARK: Scene
+
+    private func queue() {
+        guard !queued else { return }
+        queued = true
+        DispatchQueue.main.async { [self] in
+            queued = false
+            refresh()
+        }
+    }
+
+    private var lastPhase = Phase.idle
+
+    func refresh() {
+        if agent.phase != lastPhase {
+            lastPhase = agent.phase
+            result = agent.phase == .done || agent.phase == .error
+            resultTurn += 1
+            if result { expire(turn: resultTurn, after: agent.phase == .done ? Note(agent.status).readingTime : 8) }
+        }
+        listen()
+        let s: Scene
+        if agent.running || agent.pending != nil {
+            switch agent.phase {
+            case .approval: s = .approval
+            case .acting: s = .acting
+            case .paused: s = .paused
+            case .asking: s = .asking
+            default: s = agent.pending != nil ? .approval : .thinking
+            }
+        } else if result, agent.phase == .error { s = .error }
+        else if result, agent.phase == .done { s = .done }
+        else if agent.listening { s = heard || !agent.input.isEmpty ? .listening : .standby }
+        else { s = expanded ? .ready : .closed }
+        if s != scene { scene = s }
+        if drawer == .steps, agent.steps.isEmpty, !agent.running { drawer = nil }
+
+        layout.bounds = CGRect(x: 12, y: notch.bar + 10, width: notch.screen.width - 24, height: notch.screen.height - notch.bar - 22)
+        layout.keep(Set(agent.notes.map(\.id)))
+        shine()
+    }
+
+    private func expire(turn: Int, after seconds: Double) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [self] in
+            guard turn == resultTurn else { return }
+            if hovering { return expire(turn: turn, after: 1) }
+            result = false
+            refresh()
+        }
+    }
+
+    /// While Listen is on, a slow poll of the voice level opens the light when someone speaks.
+    private func listen() {
+        let on = agent.listening && !agent.running
+        if on, meter == nil {
+            meter = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.hear() }
+            }
+        } else if !on, meter != nil {
+            meter?.invalidate()
+            (meter, heard) = (nil, false)
+        }
+    }
+
+    private func hear() {
+        let level = agent.level
+        if level > 0.12 { lastHeard = Date() }
+        let now = Date().timeIntervalSince(lastHeard) < 2
+        if now != heard { heard = now; refresh() }
+        if level > 0.05, scene == .listening { light.wake() }
+    }
+
+    // MARK: Light
+
+    /// The island in the sheet's top-left points.
+    private var islandRect: CGRect {
+        CGRect(x: notch.midX - notch.screen.minX - size.width / 2, y: 0, width: size.width, height: size.height)
+    }
+
+    private var look: Look {
+        var l: Look
+        switch scene {
+        case .closed, .standby: l = expanded ? Look(intensity: 0.5) : agent.notes.isEmpty ? .off : Look(intensity: 0.6)
+        case .ready: l = Look(intensity: 0.5)
+        case .listening: l = Look(intensity: 0.6, breathes: true)
+        case .thinking: l = Look(intensity: 0.85, cloud: 1, tint: Look.overcast, moves: true)
+        case .acting: l = Look(intensity: 1, tint: Look.gold, moves: true)
+        case .paused: l = Look(intensity: 0, reach: 0)
+        case .asking: l = Look(intensity: 0.8)
+        case .approval: l = Look(intensity: 1.05, tint: Look.amber)
+        case .done: l = Look(intensity: 0.85, bloom: true)
+        case .error: l = Look(intensity: 0.6, reach: 0.5, tint: Look.ember)
+        }
+        if contrast { l.intensity *= 0.6 }
+        return l
+    }
+
+    /// The click about to happen, or else the newest thing a note explains.
+    private var target: CGPoint? {
+        if agent.running { return agent.aim }
+        for n in agent.notes.reversed() {
+            switch n.anchor {
+            case .point(let p): return p
+            case .beside: if let r = layout.rect(n.id) { return CGPoint(x: r.midX, y: r.midY) }
+            case .sky: continue
+            }
+        }
+        return nil
+    }
+
+    private func shine() {
+        let l = look
+        light.reduceMotion = reduceMotion
+        if l.intensity > 0 || !agent.notes.isEmpty, !sheet.isVisible {
+            sheet.setFrame(notch.screen, display: false)
+            sheet.orderFrontRegardless()
+            panel.orderFrontRegardless()
+        }
+        guard sheet.isVisible else { return }
+        light.set(l, slit: islandRect, aim: target)
+    }
+
+    private func dark() {
+        if agent.notes.isEmpty, look.intensity == 0 { sheet.orderOut(nil) }
+    }
+
+    func noteRect(_ n: Note) -> CGRect? {
+        layout.island = CGRect(x: islandRect.minX - 10, y: 0, width: islandRect.width + 20, height: max(size.height, notch.bar) + 4)
+        let r = layout.place(n)
+        return r == .zero ? nil : r
+    }
+
+    // MARK: Island
+
+    /// SwiftUI reports the island's natural size; the window follows and the shape springs to it.
+    func measured(_ s: CGSize) {
+        guard s != size, s.width > 0 else { return }
+        withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.42, dampingFraction: 0.76)) { size = s }
+        place()
+        shine()
+    }
+
+    private func frame(for s: CGSize) -> CGRect {
+        CGRect(x: notch.midX - s.width / 2 - margin, y: notch.screen.maxY - s.height - margin,
+               width: s.width + margin * 2, height: s.height + margin)
+    }
+
+    /// Grows at once and shrinks after the animation, so the window is never smaller than what is drawn.
+    private func place() {
+        let want = frame(for: size)
+        shrink?.cancel()
+        let now = panel.frame.isEmpty ? want : panel.frame.union(want)
+        if now != panel.frame { panel.setFrame(now, display: true) }
+        guard now != want else { return }
+        let work = DispatchWorkItem { [weak self] in self?.panel.setFrame(want, display: true) }
+        shrink = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7, execute: work)
+    }
+
+    /// Stands in for the pointer.
+    func demoHover(_ inside: Bool) {
+        guard inside != hovering else { return }
+        hovering = inside
+        refresh()
+    }
+
+    private func hover(_ inside: Bool) {
+        leave?.cancel()
+        if inside {
+            if !hovering { hovering = true; refresh() }
+            return
+        }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.hovering else { return }
+            self.hovering = false
+            self.refresh()
+        }
+        leave = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: work)
+    }
+
+    /// A click aimed under the island must reach what is below it.
+    private func tuck(for phase: Phase) {
+        var under = false
+        if phase == .acting, let p = agent.aim {
+            let f = panel.frame
+            under = CGRect(x: f.minX, y: notch.screen.maxY - f.maxY, width: f.width, height: f.height).contains(p)
+        }
+        guard under != tucked else { return }
+        panel.ignoresMouseEvents = under
+        tucked = under
+    }
+
+    func submit() {
+        agent.submit(agent.input)
+        if agent.running { dropKey() }
+    }
+
+    func dropKey() {
+        guard panel.isKeyWindow else { return }
+        panel.orderOut(nil)
+        panel.orderFrontRegardless()
+    }
+
+    func windowDidBecomeKey(_ n: Notification) { focused = true; refresh() }
+    func windowDidResignKey(_ n: Notification) { focused = false; refresh() }
+
+    // MARK: Environment
+
+    @objc private func screensChanged() {
+        notch = Notch.read()
+        sheet.setFrame(notch.screen, display: true)
+        if scene == .closed { size = notch.closed }
+        shrink?.cancel()
+        panel.setFrame(frame(for: size), display: true)
+        refresh()
+    }
+
+    @objc private func accessibilityChanged() {
+        readAccessibility()
+        refresh()
+    }
+
+    private func readAccessibility() {
+        reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        contrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+    }
+}

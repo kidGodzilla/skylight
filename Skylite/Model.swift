@@ -30,6 +30,23 @@ struct Action: Codable, Equatable {
         return abs(x - ox) < 15 && abs(y - oy) < 15
     }
 
+    /// The step in plain words, for the interface.
+    var caption: String {
+        let quoted = text.map { "“\($0.prefix(60))”" } ?? ""
+        switch action {
+        case .click: return "Click \(target)"
+        case .double_click: return "Double-click \(target)"
+        case .right_click: return "Right-click \(target)"
+        case .type: return "Type \(quoted)"
+        case .key: return "Press \(text ?? "")"
+        case .scroll: return "Scroll \(text?.lowercased() == "up" ? "up" : "down")"
+        case .open_app: return "Open \(text ?? "")"
+        case .wait: return "Wait"
+        case .ask: return "Ask"
+        case .done: return "Done"
+        }
+    }
+
     var summary: String {
         var s = action.rawValue
         if [.click, .double_click, .right_click].contains(action) { s += " \(target)" }

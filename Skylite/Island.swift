@@ -1,0 +1,307 @@
+import SwiftUI
+
+/// The notch, grown. Square to the top edge with small ears, round below.
+struct NotchShape: Shape {
+    var ear: CGFloat
+    var radius: CGFloat
+
+    var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { AnimatablePair(ear, radius) }
+        set { (ear, radius) = (newValue.first, newValue.second) }
+    }
+
+    func path(in r: CGRect) -> Path {
+        let e = min(ear, r.height / 2), c = min(radius, r.height - e, (r.width - 2 * e) / 2)
+        var p = Path()
+        p.move(to: CGPoint(x: r.minX - e, y: r.minY))
+        p.addQuadCurve(to: CGPoint(x: r.minX, y: r.minY + e), control: CGPoint(x: r.minX, y: r.minY))
+        p.addLine(to: CGPoint(x: r.minX, y: r.maxY - c))
+        p.addQuadCurve(to: CGPoint(x: r.minX + c, y: r.maxY), control: CGPoint(x: r.minX, y: r.maxY))
+        p.addLine(to: CGPoint(x: r.maxX - c, y: r.maxY))
+        p.addQuadCurve(to: CGPoint(x: r.maxX, y: r.maxY - c), control: CGPoint(x: r.maxX, y: r.maxY))
+        p.addLine(to: CGPoint(x: r.maxX, y: r.minY + e))
+        p.addQuadCurve(to: CGPoint(x: r.maxX + e, y: r.minY), control: CGPoint(x: r.maxX, y: r.minY))
+        p.closeSubpath()
+        return p
+    }
+}
+
+private extension Color {
+    static let day = Color(red: 1, green: 0.93, blue: 0.78)
+    static let dim = Color.white.opacity(0.56)
+}
+
+private extension Font {
+    static let voice = Font.system(size: 17, design: .serif)  // Words someone said
+    static let label = Font.system(size: 12, weight: .semibold)
+}
+
+struct Island: View {
+    @ObservedObject var sky: Sky
+    @ObservedObject var agent: Agent
+
+    private var scene: Scene { sky.scene }
+    private var open: Bool { scene != .closed }
+    private var controls: Bool { sky.expanded }
+    private var dim: Color { sky.contrast ? .white.opacity(0.85) : .dim }
+
+    private var width: CGFloat {
+        let n = sky.notch
+        if !open { return n.closed.width }
+        if controls || scene == .approval { return 440 }
+        let narrow = scene == .standby || scene == .done
+        return n.real ? n.gap + (narrow ? 196 : 216) : (narrow ? 250 : 380)
+    }
+
+    private var radius: CGFloat { !open ? 8 : sky.size.height < 44 ? 13 : 24 }
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            NotchShape(ear: open ? 7 : 0, radius: radius)
+                .fill(.black)
+                .overlay { if sky.contrast, open { NotchShape(ear: 7, radius: radius).stroke(.white.opacity(0.7), lineWidth: 1.5) } }
+                .frame(width: sky.size.width, height: sky.size.height)
+            content
+                .frame(width: width)
+                .fixedSize(horizontal: false, vertical: true)
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { sky.measured($0) }
+                .frame(width: sky.size.width, height: sky.size.height, alignment: .top)
+                .clipShape(NotchShape(ear: 0, radius: radius))
+            sill
+        }
+        .opacity(sky.tucked ? 0.3 : 1)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .ignoresSafeArea()
+        .preferredColorScheme(.dark)
+        .animation(.easeOut(duration: 0.2), value: scene)
+        .animation(.easeOut(duration: 0.2), value: controls)
+        .animation(.easeOut(duration: 0.2), value: sky.tucked)
+    }
+
+    /// The opening the light comes through: a line along the lower edge.
+    private var sill: some View {
+        LinearGradient(colors: [.clear, tint, tint, .clear], startPoint: .leading, endPoint: .trailing)
+            .frame(width: max(0, sky.size.width - 2 * radius - 8), height: 1.5)
+            .opacity(open ? (scene == .paused ? 0.25 : 0.95) : 0)
+            .frame(width: sky.size.width, height: sky.size.height, alignment: .bottom)
+            .allowsHitTesting(false)
+    }
+
+    private var tint: Color {
+        switch scene {
+        case .thinking: Color(red: 0.80, green: 0.88, blue: 1)
+        case .acting: Color(red: 1, green: 0.86, blue: 0.58)
+        case .approval: Color(red: 1, green: 0.72, blue: 0.36)
+        case .error: Color(red: 1, green: 0.48, blue: 0.40)
+        case .paused: .white
+        default: .day
+        }
+    }
+
+    private var word: String {
+        switch scene {
+        case .closed: ""
+        case .ready: "Skylite"
+        case .standby, .listening: "Listening"
+        case .thinking: "Thinking"
+        case .acting: "Acting"
+        case .paused: "Paused"
+        case .asking: "Question"
+        case .approval: "Allow?"
+        case .done: "Done"
+        case .error: "Problem"
+        }
+    }
+
+    // MARK: Content
+
+    @ViewBuilder private var content: some View {
+        if !open {
+            Color.clear.frame(height: sky.notch.closed.height)
+        } else {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 0) {
+                    Text(word).font(.label).foregroundStyle(tint)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Color.clear.frame(width: sky.notch.gap)
+                    Group { if agent.running, !agent.steps.isEmpty { Text("Step \(agent.steps.count + 1)") } }
+                        .font(.label).monospacedDigit().foregroundStyle(dim)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+                .lineLimit(1)
+                .padding(.horizontal, 18)
+                .frame(height: sky.notch.bar)
+
+                if let line {
+                    Text(line.text).font(line.font).foregroundStyle(line.ink)
+                        .lineLimit(scene == .error ? 5 : 3).truncationMode(scene == .listening ? .head : .tail)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 18).padding(.top, 4).padding(.bottom, 15)
+                }
+                if scene == .approval, let a = agent.pending { approval(a) }
+                if controls || scene == .asking { field }
+                if controls { chips }
+                if sky.drawer == .steps { steps }
+                if sky.drawer == .settings { settings }
+            }
+        }
+    }
+
+    /// One line under the notch saying what is going on.
+    private var line: (text: String, font: Font, ink: Color)? {
+        switch scene {
+        case .listening where !controls:
+            agent.input.isEmpty ? ("Say a task", .voice, dim) : (agent.input, .voice, .white)
+        case .thinking: (agent.status, .system(size: 15, design: .serif), dim)
+        case .acting: (agent.caption, .system(size: 15, weight: .medium), .white)
+        case .paused: ("You have control. I go on when you stop.", .system(size: 14), dim)
+        case .error: (agent.status, .system(size: 13), .white.opacity(0.9))
+        default: nil
+        }
+    }
+
+    private func approval(_ a: Action) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(a.caption).font(.system(size: 19, weight: .semibold)).foregroundStyle(.white).lineLimit(2)
+            HStack(spacing: 10) {
+                Button("No") { agent.answer(false) }.buttonStyle(Big(fill: .white.opacity(sky.contrast ? 0.3 : 0.14), ink: .white))
+                Button("Allow") { agent.answer(true) }.buttonStyle(Big(fill: Color(red: 1, green: 0.80, blue: 0.48), ink: .black))
+            }
+        }
+        .padding(.horizontal, 18).padding(.top, 2).padding(.bottom, 18)
+    }
+
+    private var field: some View {
+        HStack(spacing: 8) {
+            TextField("", text: $agent.input,
+                      prompt: Text(scene == .asking ? "Answer" : agent.running ? "Change direction" : "What should I do?").foregroundStyle(dim))
+                .textFieldStyle(.plain).font(.system(size: 16, design: .serif)).foregroundStyle(.white)
+                .onSubmit { sky.submit() }
+                .padding(.horizontal, 12).frame(height: 36)
+                .background(.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            if agent.running {
+                Button("Stop") { agent.stop("Stopped") }
+                    .buttonStyle(Chip(on: true, fill: Color(red: 1, green: 0.42, blue: 0.36), height: 36))
+                    .help("Esc twice also stops")
+            }
+        }
+        .padding(.horizontal, 14).padding(.bottom, 12)
+    }
+
+    private var chips: some View {
+        HStack(spacing: 6) {
+            Button("Listen") { agent.listening.toggle() }.buttonStyle(Chip(on: agent.listening))
+            if !agent.steps.isEmpty || agent.running {
+                Button("Steps") { sky.drawer = sky.drawer == .steps ? nil : .steps }.buttonStyle(Chip(on: sky.drawer == .steps))
+            }
+            Button("Settings") { sky.drawer = sky.drawer == .settings ? nil : .settings }.buttonStyle(Chip(on: sky.drawer == .settings))
+            Spacer()
+            Button("Quit") { NSApp.terminate(nil) }.buttonStyle(Chip(on: false))
+        }
+        .padding(.horizontal, 14).padding(.bottom, 14)
+    }
+
+    // MARK: Drawers
+
+    private var steps: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            rule
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 9) {
+                        ForEach(agent.steps) { s in
+                            VStack(alignment: .leading, spacing: 1) {
+                                HStack(alignment: .firstTextBaseline) {
+                                    Text(s.action.caption).font(.system(size: 13)).foregroundStyle(.white).lineLimit(1)
+                                    Spacer()
+                                    Text(seconds(s.total)).font(.system(size: 13, weight: .medium)).foregroundStyle(.white)
+                                }
+                                Text("capture \(ms(s.capture)) · wait \(ms(s.firstToken)) · reply \(ms(s.generate)) · act \(ms(s.act)) ms")
+                                    .font(.system(size: 11)).foregroundStyle(dim)
+                            }
+                            .monospacedDigit().id(s.id)
+                        }
+                    }
+                    .padding(.horizontal, 18)
+                }
+                .frame(height: min(CGFloat(max(agent.steps.count, 1)) * 41, 205))
+                .onChange(of: agent.steps.count) { _, n in proxy.scrollTo(n) }
+            }
+            if let m = agent.median {
+                Text("Median \(seconds(m)) + \(agent.settle) ms settle")
+                    .font(.system(size: 12, weight: .medium)).monospacedDigit().foregroundStyle(Color.day)
+                    .padding(.horizontal, 18)
+            } else {
+                Text("No steps yet").font(.system(size: 12)).foregroundStyle(dim).padding(.horizontal, 18)
+            }
+        }
+        .padding(.bottom, 16)
+    }
+
+    private var settings: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            rule
+            pick("Width", [768, 1024, 1512], agent.width) { agent.width = $0 }
+            pick("Thinking", ["off", "low", "high"], agent.effort) { agent.effort = $0 }
+            pick("Settle", [0, 100, 250, 500, 1000], agent.settle) { agent.settle = $0 }
+            HStack(spacing: 6) {
+                Button("Speak") { agent.speak.toggle(); agent.objectWillChange.send() }.buttonStyle(Chip(on: agent.speak))
+                Button("Dry run") { agent.dryRun.toggle(); agent.objectWillChange.send() }.buttonStyle(Chip(on: agent.dryRun))
+                Spacer()
+                Text("Esc twice stops").font(.system(size: 12)).foregroundStyle(dim)
+            }
+            .padding(.horizontal, 14)
+        }
+        .padding(.bottom, 16)
+    }
+
+    private func pick<T: Hashable>(_ name: String, _ options: [T], _ value: T, set: @escaping (T) -> Void) -> some View {
+        HStack(spacing: 4) {
+            Text(name).font(.system(size: 12)).foregroundStyle(dim).frame(width: 66, alignment: .leading)
+            ForEach(options, id: \.self) { o in
+                Button(String(describing: o)) { set(o); agent.objectWillChange.send() }.buttonStyle(Chip(on: o == value))
+            }
+        }
+        .monospacedDigit()
+        .padding(.horizontal, 18)
+    }
+
+    private var rule: some View { Rectangle().fill(.white.opacity(0.12)).frame(height: 1).padding(.horizontal, 18) }
+
+    private func ms(_ s: Double) -> String { String(Int(s * 1000)) }
+    private func seconds(_ s: Double) -> String { String(format: "%.2f s", s) }
+}
+
+/// Small word button. On is said with a filled shape, never a dot.
+struct Chip: ButtonStyle {
+    var on: Bool
+    var fill = Color.white
+    var height: CGFloat = 26
+
+    func makeBody(configuration c: Configuration) -> some View {
+        c.label
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(on ? .black : .white.opacity(0.85))
+            .padding(.horizontal, 11).frame(height: height)
+            .background(on ? fill.opacity(0.94) : .white.opacity(0.11), in: RoundedRectangle(cornerRadius: height * 0.31, style: .continuous))
+            .opacity(c.isPressed ? 0.6 : 1)
+            .contentShape(Rectangle())
+    }
+}
+
+/// The two answers to "Allow?": large, apart, and different.
+struct Big: ButtonStyle {
+    var fill: Color
+    var ink: Color
+
+    func makeBody(configuration c: Configuration) -> some View {
+        c.label
+            .font(.system(size: 17, weight: .semibold))
+            .foregroundStyle(ink)
+            .frame(maxWidth: .infinity).frame(height: 50)
+            .background(fill, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+            .opacity(c.isPressed ? 0.65 : 1)
+            .contentShape(Rectangle())
+    }
+}
