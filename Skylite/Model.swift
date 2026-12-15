@@ -111,7 +111,7 @@ struct Model {
     window: controls a whole window directly; target is its name from the list of windows, text is always required: one of "minimize", "restore", \
     "close", "front", "fullscreen", "exit fullscreen". Always use it for these instead of clicking a window's buttons or pressing keys. \
     Tabs are not windows. key and type only reach the front window: if the task is about another app, bring its window to the front first. \
-    wait: the screen is still loading. ask: only if you can't continue without the user's answer, the request names one thing but two on screen fit it equally well (two people called Sam), or the Task breaks off mid-sentence; say = the question, under 10 words. \
+    wait: the screen is still loading. ask: only if you can't continue without the user's answer, the request names one thing but two on screen fit it equally well, or the Task breaks off mid-sentence; say = the question, under 10 words. \
     done: the task is finished or impossible; say = one short sentence for the user naming the result ("Design review is now at 3:30"), never just "Done".
     What you write goes out as the user's own words: write only what you know. No placeholders like "[name]"; leave out a sign-off if you don't know their name.
     Windows already visited: use what the steps say about them instead of going back to look again.

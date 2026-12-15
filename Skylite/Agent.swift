@@ -342,7 +342,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         if dryRun { steps.append(step); return Ending(text: "Dry run: \(a.summary)", finished: true) }
         if a.action == .ask {
             steps.append(step)
-            let blank = "ask failed: say must hold the question itself, such as “Sam Lee or Sam Ortiz?”"
+            let blank = "ask failed: say must hold the question itself, such as “The blue file or the red one?”"
             if (a.say ?? "").trimmingCharacters(in: .whitespaces).isEmpty, history.last?.contains(blank) != true {
                 history.append("\(n). \(blank)")
                 return nil
