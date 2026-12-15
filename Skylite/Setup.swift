@@ -50,6 +50,7 @@ import FluidAudio
         look()
         needsMove = Bundle.main.bundlePath.hasPrefix("/Volumes/") || Bundle.main.bundlePath.contains("/AppTranslocation/")
         checkMac()
+        if blocker != nil { needsMove = false }  // Moving wouldn't help
         if UserDefaults.standard.bool(forKey: "setupStarted") { step = firstUnmet }
         engine.$state.receive(on: DispatchQueue.main).assign(to: &$model)
         poll = Timer.scheduledTimer(withTimeInterval: 0.7, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.look() } }
@@ -201,7 +202,7 @@ import FluidAudio
         if case .failed = engine.state { engine.retry() } else if engine.state == .missing { engine.download() }
         getSpeech()
     }
-    func pause() { if !fake { engine.pause() } }
+    func pause() { if !fake { engine.pause(); use(pack) } }
 
     private func getSpeech() {
         guard speechWork == nil, speech < 1 else { return }

@@ -2,6 +2,7 @@
 # Builds build/Skylight.dmg.
 #   package/release.sh                                  for this Mac or testers, not notarized
 #   SIGN="Developer ID Application: Name (TEAM)" NOTARY=profile package/release.sh   for everyone
+# Set TEAM too if the certificate name doesn't end in your team ID, as with Apple Development.
 # It never picks a certificate by itself. NOTARY is a profile saved with: xcrun notarytool store-credentials
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -10,7 +11,7 @@ SIGN="${SIGN:--}"; NOTARY="${NOTARY:-}"
 FLAGS=(CODE_SIGN_STYLE=Manual "CODE_SIGN_IDENTITY=$SIGN" ENABLE_HARDENED_RUNTIME=YES CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO)
 if [[ "$SIGN" == - ]]; then FLAGS+=(DEVELOPMENT_TEAM=)
 else
-  FLAGS+=("DEVELOPMENT_TEAM=${${SIGN##*\(}%\)}" SKYLIGHT_TIMESTAMP=YES OTHER_CODE_SIGN_FLAGS=--timestamp)
+  FLAGS+=("DEVELOPMENT_TEAM=${TEAM:-${${SIGN##*\(}%\)}}" SKYLIGHT_TIMESTAMP=YES OTHER_CODE_SIGN_FLAGS=--timestamp)
 fi
 mkdir -p "$OUT"
 xcodebuild -project Skylite.xcodeproj -scheme Skylight -configuration Release -derivedDataPath "$OUT/dd" "${FLAGS[@]}" build -quiet

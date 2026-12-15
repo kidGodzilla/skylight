@@ -21,6 +21,10 @@ import SwiftUI
             Task { await Practice.run(args); exit(0) }
             return
         }
+        if let i = args.firstIndex(of: "--setup-check"), args.indices.contains(i + 1) {
+            Task { await Self.checkSetup(URL(fileURLWithPath: args[i + 1])); exit(0) }
+            return
+        }
         let snapshots = args.firstIndex(of: "--snapshot").flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil }
         let isDemo = args.contains("--demo") || snapshots != nil
         guard isDemo else { return Setup.needed ? showSetup() : begin(openDemo: false) }
@@ -42,6 +46,30 @@ import SwiftUI
 
     // MARK: Setup
 
+    private static func setupWindow(_ model: Setup) -> NSWindow {
+        let host = NSHostingView(rootView: SetupView(setup: model).ignoresSafeArea())
+        host.sizingOptions = []
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 520), styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView], backing: .buffered, defer: false)
+        w.contentView = host
+        (w.title, w.titleVisibility, w.titlebarAppearsTransparent, w.isMovableByWindowBackground) = ("Skylight Setup", .hidden, true, true)
+        w.isReleasedWhenClosed = false
+        return w
+    }
+
+    /// `--setup-check folder`: pictures of the real window with made-up state. Nothing is shown or asked for.
+    private static func checkSetup(_ dir: URL) async {
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let states = [Setup(fake: .welcome), Setup(fake: .screen, screen: .waiting), Setup(fake: .download, model: .missing), Setup(fake: .ready)]
+        for (i, s) in states.enumerated() {
+            let w = setupWindow(s)
+            try? await Task.sleep(for: .seconds(1))
+            guard let v = w.contentView?.superview, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { continue }
+            v.cacheDisplay(in: v.bounds, to: rep)
+            try? rep.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent("\(i).png"))
+            print("window \(Int(w.frame.width))x\(Int(w.frame.height))")
+        }
+    }
+
     private func showSetup() {
         NSApp.setActivationPolicy(.regular)  // A Dock icon and menus, only until setup is over
         let bar = NSMenu(), item = NSMenuItem(), menu = NSMenu()
@@ -49,11 +77,7 @@ import SwiftUI
         item.submenu = menu
         bar.addItem(item)
         NSApp.mainMenu = bar
-        let model = Setup()
-        let w = NSWindow(contentViewController: NSHostingController(rootView: SetupView(setup: model)))
-        w.styleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
-        (w.title, w.titleVisibility, w.titlebarAppearsTransparent, w.isMovableByWindowBackground) = ("Skylight Setup", .hidden, true, true)
-        w.isReleasedWhenClosed = false
+        let model = Setup(), w = Self.setupWindow(model)
         w.delegate = self
         model.onFinish = { [weak self] openDemo in
             self?.setup = nil
