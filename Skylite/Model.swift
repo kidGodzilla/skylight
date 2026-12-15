@@ -7,6 +7,7 @@ struct Action: Codable, Equatable {
     var left: String  // What remains, stated before acting
     var action: Kind
     var target: String
+    var id: Int?  // From the list of controls
     var risky: Bool
     var x: Int?
     var y: Int?
@@ -102,7 +103,8 @@ struct Model {
 
     static let system = """
     You operate a Mac. Each turn you see the current screen and reply with ONE action as JSON.
-    click/double_click/right_click: x,y (0-1000 of image width/height). type: text goes to the focused field. \
+    click/double_click/right_click: if it is in the list of controls, give its id and no x,y: that never misses. \
+    Otherwise x,y (0-1000 of image width/height). type: text goes where the cursor is; give the id of a field to put the cursor there first. \
     key: text like "cmd+l" or "return"; this is a Mac, so if the user says "control w" or "ctrl c" they mean cmd, except in a terminal. scroll: x,y and text "up" or "down". open_app: text is the app name. \
     window: controls a whole window directly; target is its name from the list of windows, text is one of "minimize", "restore", \
     "close", "front", "fullscreen", "exit fullscreen". Always use it for these instead of clicking a window's buttons or pressing keys. \
@@ -141,15 +143,21 @@ struct Model {
     {"type":"object","properties":{\
     "left":{"type":"string"},\
     "action":{"type":"string","enum":[\(Action.Kind.allCases.map { "\"\($0.rawValue)\"" }.joined(separator: ","))]},\
-    "target":{"type":"string"},"risky":{"type":"boolean"},"x":{"type":"integer"},"y":{"type":"integer"},\
+    "target":{"type":"string"},"id":{"type":"integer"},"risky":{"type":"boolean"},"x":{"type":"integer"},"y":{"type":"integer"},\
     "text":{"type":"string"},"say":{"type":"string"}},\
     "required":["left","action","target","risky"],"additionalProperties":false}
     """
 
+    static func list(_ controls: [Control]) -> String {
+        controls.isEmpty ? "unknown, use x,y" : "\n" + controls.enumerated().map { "\($0 + 1) \($1.line)" }.joined(separator: "\n")
+    }
+
     /// Decides the next action. Thinking judges better but aims worse at small targets, so a fast second look does the aiming.
-    func next(task: String, earlier: [Turn] = [], steps: [String], window: String, windows: [String] = [], minimized: [String] = [], jpeg: Data) async throws -> Reply {
-        var reply = try await decide(task: task, earlier: earlier, steps: steps, window: window, windows: windows, minimized: minimized, jpeg: jpeg)
-        guard effort != "off", [.click, .double_click, .right_click].contains(reply.action.action) else { return reply }
+    func next(task: String, earlier: [Turn] = [], steps: [String], window: String, windows: [String] = [], minimized: [String] = [], controls: [Control] = [], jpeg: Data) async throws -> Reply {
+        var reply = try await decide(task: task, earlier: earlier, steps: steps, window: window, windows: windows, minimized: minimized, controls: controls, jpeg: jpeg)
+        if let id = reply.action.id, controls.indices.contains(id - 1) { return reply }
+        reply.action.id = nil
+        guard effort != "off" || reply.action.x == nil, [.click, .double_click, .right_click].contains(reply.action.action) else { return reply }
         let start = Date()
         var fast = self
         fast.effort = "off"
@@ -158,12 +166,12 @@ struct Model {
         Reply with only the exact click point for: \(reply.action.target)
         """, jpeg: jpeg, schema: #"{"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"}},"required":["x","y"],"additionalProperties":false}"#)
         if let p = try? JSONDecoder().decode([String: Int].self, from: Data(out.utf8)), let x = p["x"], let y = p["y"],
-           (0...1000).contains(x), (0...1000).contains(y) { (reply.action.x, reply.action.y) = (x, y) }
+           (0...1000).contains(x), (0...1000).contains(y), x + y > 0 { (reply.action.x, reply.action.y) = (x, y) }
         reply.total += Date().timeIntervalSince(start)
         return reply
     }
 
-    private func decide(task: String, earlier: [Turn], steps: [String], window: String, windows: [String], minimized: [String], jpeg: Data) async throws -> Reply {
+    private func decide(task: String, earlier: [Turn], steps: [String], window: String, windows: [String], minimized: [String], controls: [Control], jpeg: Data) async throws -> Reply {
         let history = steps.isEmpty ? "none" : "\n" + steps.suffix(12).joined(separator: "\n")
         let memory = earlier.isEmpty ? "" : "Earlier in this session, already finished:\n"
             + earlier.suffix(8).map(\.summary).joined(separator: "\n") + "\n\n"
@@ -174,8 +182,14 @@ struct Model {
         Front window now: \(window)
         Windows on screen, front to back: \(windows.isEmpty ? window : windows.prefix(12).joined(separator: "; "))
         Minimized windows: \(minimized.isEmpty ? "none" : minimized.prefix(12).joined(separator: "; "))
+        Controls in the front window: \(Self.list(controls))
         """, jpeg: jpeg, schema: Self.schema)
         guard let action = try? JSONDecoder().decode(Action.self, from: Data(out.utf8)) else {
+            if effort != "off" {  // It thought until it ran out of room. A quick answer beats none.
+                var quick = self
+                quick.effort = "off"
+                return try await quick.decide(task: task, earlier: earlier, steps: steps, window: window, windows: windows, minimized: minimized, controls: controls, jpeg: jpeg)
+            }
             throw ModelError("Unreadable reply: \(out.prefix(200))")
         }
         return Reply(action: action, firstToken: first, total: Date().timeIntervalSince(start))
@@ -189,7 +203,8 @@ struct Model {
     missing: what is still not done, or "nothing". \
     committed: true if any step clicked or pressed something that sends, posts, submits, orders or pays, whether or not it seems to have worked. \
     Typing or opening a message is not committed. \
-    status: done only if every part of the task visibly happened. A selected item is not an opened one, a typed message is not a sent one, \
+    status: done only if every part of the task visibly happened. A message whose text shows in the reading pane is open, and a highlighted tab, folder or note with its contents showing is open. A file that is only highlighted is not. \
+     a typed message is not a sent one, \
     an unchanged screen is not progress. Compare the last two screens to see what the last step did. Sending closes the message and \
     often returns to where the task began: if the second screen shows the written message and it is gone now after a click on Send, it was sent. When something naturally leaves no trace (copying, muting), done if the right step was taken \
     and nothing contradicts it. If the task was a question, done if the agent's answer is right. If the user declined or changed the task, \
@@ -205,15 +220,23 @@ struct Model {
     """
 
     /// Looks at the screens from before and now with fresh eyes.
-    func check(task: String, earlier: [Turn], steps: [String], claim: String, start: Data, before: Data, now: Data) async throws -> Verdict {
+    func check(task: String, earlier: [Turn], steps: [String], claim: String, controls: [Control] = [], start: Data, before: Data, now: Data) async throws -> Verdict {
         let memory = earlier.isEmpty ? "" : "Earlier requests, for context:\n" + earlier.suffix(3).map(\.summary).joined(separator: "\n") + "\n\n"
         let (out, _) = try await ask("""
         \(memory)Task: \(task)
         Steps taken: \(steps.isEmpty ? "none" : "\n" + steps.suffix(12).joined(separator: "\n"))
+        What the front window contains now: \(Self.list(controls))
         The agent says: \(claim)
         Is the task really done?
         """, jpeg: start, then: [before, now], system: Self.checker, schema: Self.verdictSchema)
-        guard let v = try? JSONDecoder().decode(Verdict.self, from: Data(out.utf8)) else { throw ModelError("Unreadable reply: \(out.prefix(200))") }
+        guard let v = try? JSONDecoder().decode(Verdict.self, from: Data(out.utf8)) else {
+            if effort != "off" {
+                var quick = self
+                quick.effort = "off"
+                return try await quick.check(task: task, earlier: earlier, steps: steps, claim: claim, controls: controls, start: start, before: before, now: now)
+            }
+            throw ModelError("Unreadable reply: \(out.prefix(200))")
+        }
         return v
     }
 

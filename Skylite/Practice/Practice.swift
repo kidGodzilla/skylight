@@ -49,6 +49,8 @@ import AppKit
         func option(_ n: String) -> String? { args.firstIndex(of: n).flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil } }
         let only = option("--practice").flatMap { $0.hasPrefix("--") ? nil : $0.split(separator: ",").map(String.init) }
         let rounds = Int(option("--repeat") ?? "") ?? 1, out = option("--out")
+        let awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .latencyCritical], reason: "Practice")  // No App Nap
+        defer { ProcessInfo.processInfo.endActivity(awake) }
         var passes = 0, total = 0, lies = 0, times: [Double] = [], all: [Double] = [], stepCount = 0
         for d in Drill.all where only == nil || only!.contains(d.name) {
             for round in 1...rounds {

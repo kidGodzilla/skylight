@@ -270,6 +270,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
             history[history.count - 1] += shot.differs(from: before) || !change.isEmpty ? " (screen changed\(change))" : " (no visible change)"
         }
         windows = now
+        let controls = await world.controls()
         let minimized = await world.minimized()
         let previous = before ?? first ?? shot
         before = shot
@@ -278,10 +279,17 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
 
         // Think at the start, after the user steps in, and when a step did nothing. Otherwise be quick.
         let think = rethink || history.last?.hasSuffix("(no visible change)") == true
-        let reply = try await Model(effort: effort == "auto" ? (think ? "low" : "off") : effort).next(task: task, earlier: turns, steps: history, window: now.first ?? "none", windows: now, minimized: minimized, jpeg: shot.jpeg)
+        let reply = try await Model(effort: effort == "auto" ? (think ? "low" : "off") : effort).next(task: task, earlier: turns, steps: history, window: now.first ?? "none", windows: now, minimized: minimized, controls: controls, jpeg: shot.jpeg)
         while ears.hearing { try await Task.sleep(for: .milliseconds(50)) }  // Never act or reply over someone talking.
         rethink = false
-        let a = reply.action
+        var a = reply.action
+        var into: Action?  // A field to click before typing
+        if let id = a.id, ![.window, .open_app, .key].contains(a.action), controls.indices.contains(id - 1) {
+            let f = controls[id - 1].frame, s = CGDisplayBounds(CGMainDisplayID())
+            a.x = Int(((f.midX - s.minX) / s.width * 1000).rounded()); a.y = Int(((f.midY - s.minY) / s.height * 1000).rounded())
+            if !controls[id - 1].label.isEmpty { a.target = String(controls[id - 1].label.prefix(80)) }
+            if a.action == .type, controls[id - 1].role == "field", !controls[id - 1].focused { into = a; into?.action = .click; into?.text = nil }
+        }
         status = latest
         caption = a.caption
         var step = Step(id: n, action: a, capture: capture, firstToken: reply.firstToken,
@@ -291,7 +299,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
             status = "Checking it worked…"
             checking = true
             defer { checking = false }
-            let v = try await Model(effort: "low").check(task: task, earlier: turns, steps: history, claim: a.say ?? "Nothing is left to do.",
+            let v = try await Model(effort: "low").check(task: task, earlier: turns, steps: history, claim: a.say ?? "Nothing is left to do.", controls: controls,
                                                          start: (first ?? shot).jpeg, before: previous.jpeg, now: shot.jpeg)
             while ears.hearing { try await Task.sleep(for: .milliseconds(50)) }
             status = latest
@@ -312,9 +320,10 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
                 if a.action == .done { return nil }
             }
         }
-        if [.click, .double_click, .right_click, .scroll].contains(a.action), (try? Hands.point(a)) == nil {
+        if [.click, .double_click, .right_click, .scroll].contains(a.action), (try? Hands.point(a)) == nil || (a.x == 0 && a.y == 0) {
             steps.append(step)
-            history.append("\(n). \(a.action.rawValue) failed: x and y are required")
+            history.append("\(n). \(a.action.rawValue) failed: no position. Look for it again, or try another way")
+            rethink = true
             return nil
         }
         if a.x != nil, let p = try? Hands.point(a) { aim = p } else if ![.type, .key].contains(a.action) { aim = nil }
@@ -335,7 +344,10 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         t = Date()
         let place = (try? Hands.point(a)).map { " in \(world.name(at: $0))" } ?? ""
         history.append("\(n). \(a.summary)\(place)")
-        do { try await world.perform(a) } catch {
+        do {
+            if let into { try await world.perform(into); try await Task.sleep(for: .milliseconds(120)) }
+            try await world.perform(a)
+        } catch {
             history[history.count - 1] += Task.isCancelled ? " (interrupted)" : " (failed: \(error.localizedDescription))"
             try Task.checkCancellation()
             guard error is ModelError else { throw error }

@@ -7,6 +7,12 @@ struct Control {
     var value = ""
     var frame: CGRect  // Screen points, top-left based
     var focused = false
+
+    var line: String {
+        var s = role + " " + (label.isEmpty ? "unnamed" : "\"\(label.prefix(role == "text" ? 160 : 70).replacingOccurrences(of: "\n", with: " "))\"")
+        if !value.isEmpty { s += " = " + value.prefix(120).replacingOccurrences(of: "\n", with: " / ") }
+        return focused ? s + " (typing goes here)" : s
+    }
 }
 
 /// What the agent sees and touches. The real Mac, or a practice one.
@@ -30,6 +36,6 @@ extension World {
     func capture(width: Int) async throws -> Shot { try await screen.capture(width: width) }
     func names(at p: CGPoint?) -> [String] { Windows.names(at: p) }
     func minimized() async -> [String] { await Desk.items().filter(\.minimized).map(\.name) }
-    func controls() async -> [Control] { [] }
+    func controls() async -> [Control] { await Labels.front() }
     func perform(_ a: Action) async throws { try await Hands.perform(a) }
 }
