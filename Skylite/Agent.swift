@@ -45,7 +45,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
 
     var beforeRun: () -> Void = {}
 
-    /// The text field is open: a running task waits, and speech leaves the field alone.
+    /// Something is being typed in the field: a running task waits, and speech leaves the field alone.
     var typing = false { didSet { ears.muted = typing || speaking } }
     private var speaking = false { didSet { ears.muted = typing || speaking } }
 
@@ -96,10 +96,11 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         _dryRun = AppStorage(wrappedValue: false, "dryRun", store: store)
         guard !demo else { return }
         ears.onPartial = { [weak self] in
+            guard self?.typing == false else { return }
             self?.input = $0
             if !$0.isEmpty, self?.running == false { self?.clearNotes() }  // The last answer makes way.
         }
-        ears.onUtterance = { [weak self] in self?.hear($0, whole: $1) }
+        ears.onUtterance = { [weak self] in if self?.typing == false { self?.hear($0, whole: $1) } }
         ears.canExtend = { [weak self] in self?.canExtend ?? false }
         ears.onStatus = { [weak self] in
             self?.loading = $0 != "Listening"
@@ -261,6 +262,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
             history[history.count - 1] += shot.differs(from: before) || !change.isEmpty ? " (screen changed\(change))" : " (no visible change)"
         }
         windows = now
+        let minimized = await Desk.items().filter(\.minimized).map(\.name)
         let previous = before ?? first ?? shot
         before = shot
         if first == nil { first = shot }
@@ -268,7 +270,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
 
         // Think at the start, after the user steps in, and when a step did nothing. Otherwise be quick.
         let think = rethink || history.last?.hasSuffix("(no visible change)") == true
-        let reply = try await Model(effort: effort == "auto" ? (think ? "low" : "off") : effort).next(task: task, earlier: turns, steps: history, window: now.first ?? "none", jpeg: shot.jpeg)
+        let reply = try await Model(effort: effort == "auto" ? (think ? "low" : "off") : effort).next(task: task, earlier: turns, steps: history, window: now.first ?? "none", windows: now, minimized: minimized, jpeg: shot.jpeg)
         while ears.hearing { try await Task.sleep(for: .milliseconds(50)) }  // Never act or reply over someone talking.
         rethink = false
         let a = reply.action
@@ -327,8 +329,11 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         history.append("\(n). \(a.summary)\(place)")
         do { try await Hands.perform(a) } catch {
             history[history.count - 1] += Task.isCancelled ? " (interrupted)" : " (failed: \(error.localizedDescription))"
-            throw error
+            try Task.checkCancellation()
+            guard error is ModelError else { throw error }
+            rethink = true  // Tell the model and let it find another way.
         }
+        if a.action == .window, a.text != "close", history.last?.contains("(failed") == false { history[history.count - 1] += " (confirmed by macOS)" }
         step.act = lap()
         steps.append(step)
 

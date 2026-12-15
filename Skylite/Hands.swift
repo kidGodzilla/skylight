@@ -27,7 +27,12 @@ enum Hands {
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
             p.arguments = ["-a", a.text ?? ""]
-            try p.run()
+            let code: Int32 = try await withCheckedThrowingContinuation { c in
+                p.terminationHandler = { c.resume(returning: $0.terminationStatus) }
+                do { try p.run() } catch { p.terminationHandler = nil; c.resume(throwing: error) }
+            }
+            if code != 0 { throw ModelError("no app called “\(a.text ?? "")”") }
+        case .window: try await Desk.perform(a.text ?? "", on: a.target)
         case .wait: try await Task.sleep(for: .milliseconds(500))
         case .ask, .done: break
         }

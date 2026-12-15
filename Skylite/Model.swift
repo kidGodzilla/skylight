@@ -2,7 +2,7 @@ import Foundation
 
 struct Action: Codable, Equatable {
     enum Kind: String, Codable, CaseIterable {
-        case click, double_click, right_click, type, key, scroll, open_app, wait, ask, done
+        case click, double_click, right_click, type, key, scroll, open_app, window, wait, ask, done
     }
     var left: String  // What remains, stated before acting
     var action: Kind
@@ -20,6 +20,7 @@ struct Action: Codable, Equatable {
     /// Same step, give or take a few pixels and wording.
     func resembles(_ o: Action) -> Bool {
         guard action == o.action, text == o.text else { return false }
+        if action == .window { return target == o.target }
         guard let x, let y, let ox = o.x, let oy = o.y else { return true }
         return abs(x - ox) < 15 && abs(y - oy) < 15
     }
@@ -35,6 +36,9 @@ struct Action: Codable, Equatable {
         case .key: return "Press \(text ?? "")"
         case .scroll: return "Scroll \(text?.lowercased() == "up" ? "up" : "down")"
         case .open_app: return "Open \(text ?? "")"
+        case .window:
+            let verb = text ?? "", app = target.components(separatedBy: " “").first ?? target
+            return verb == "front" ? "Bring \(app) forward" : "\(verb.prefix(1).uppercased())\(verb.dropFirst()) \(app)"
         case .wait: return "Wait"
         case .ask: return "Ask"
         case .done: return "Done"
@@ -43,7 +47,7 @@ struct Action: Codable, Equatable {
 
     var summary: String {
         var s = action.rawValue
-        if [.click, .double_click, .right_click].contains(action) { s += " \(target)" }
+        if [.click, .double_click, .right_click, .window].contains(action) { s += " \(target)" }
         if let x, let y { s += " \(x),\(y)" }
         if let text { s += " “\(text)”" }
         return s
@@ -100,6 +104,9 @@ struct Model {
     You operate a Mac. Each turn you see the current screen and reply with ONE action as JSON.
     click/double_click/right_click: x,y (0-1000 of image width/height). type: text goes to the focused field. \
     key: text like "cmd+l" or "return"; this is a Mac, so if the user says "control w" or "ctrl c" they mean cmd, except in a terminal. scroll: x,y and text "up" or "down". open_app: text is the app name. \
+    window: controls a whole window directly; target is its name from the list of windows, text is one of "minimize", "restore", \
+    "close", "front", "fullscreen", "exit fullscreen". Always use it for these instead of clicking a window's buttons or pressing keys. \
+    Tabs are not windows. key and type only reach the front window: if the task is about another app, bring its window to the front first. \
     wait: the screen is still loading. ask: only if you can't continue without the user's answer, or the Task breaks off mid-sentence; say = the question, under 10 words. \
     done: the task is finished or impossible; say = one short sentence for the user.
     Always include risky: true only if this very step does lasting harm if it is wrong AND the user didn't ask for it: \
@@ -140,8 +147,8 @@ struct Model {
     """
 
     /// Decides the next action. Thinking judges better but aims worse at small targets, so a fast second look does the aiming.
-    func next(task: String, earlier: [Turn] = [], steps: [String], window: String, jpeg: Data) async throws -> Reply {
-        var reply = try await decide(task: task, earlier: earlier, steps: steps, window: window, jpeg: jpeg)
+    func next(task: String, earlier: [Turn] = [], steps: [String], window: String, windows: [String] = [], minimized: [String] = [], jpeg: Data) async throws -> Reply {
+        var reply = try await decide(task: task, earlier: earlier, steps: steps, window: window, windows: windows, minimized: minimized, jpeg: jpeg)
         guard effort != "off", [.click, .double_click, .right_click].contains(reply.action.action) else { return reply }
         let start = Date()
         var fast = self
@@ -156,7 +163,7 @@ struct Model {
         return reply
     }
 
-    private func decide(task: String, earlier: [Turn], steps: [String], window: String, jpeg: Data) async throws -> Reply {
+    private func decide(task: String, earlier: [Turn], steps: [String], window: String, windows: [String], minimized: [String], jpeg: Data) async throws -> Reply {
         let history = steps.isEmpty ? "none" : "\n" + steps.suffix(12).joined(separator: "\n")
         let memory = earlier.isEmpty ? "" : "Earlier in this session, already finished:\n"
             + earlier.suffix(8).map(\.summary).joined(separator: "\n") + "\n\n"
@@ -165,6 +172,8 @@ struct Model {
         \(memory)Task: \(task)
         Steps so far: \(history)
         Front window now: \(window)
+        Windows on screen, front to back: \(windows.isEmpty ? window : windows.prefix(12).joined(separator: "; "))
+        Minimized windows: \(minimized.isEmpty ? "none" : minimized.prefix(12).joined(separator: "; "))
         """, jpeg: jpeg, schema: Self.schema)
         guard let action = try? JSONDecoder().decode(Action.self, from: Data(out.utf8)) else {
             throw ModelError("Unreadable reply: \(out.prefix(200))")
@@ -175,7 +184,7 @@ struct Model {
     private static let checker = """
     You check another agent's work on a Mac. Doubt it: it often says a task is finished when a click missed or did nothing. \
     You see three screens: when the task began, just before the last step, and now. Judge by what the screens show, not by what the steps or the agent claim. \
-    Trust only facts about windows appearing or leaving, marked in the steps, and what the user says they did or want.
+    Trust only facts about windows appearing or leaving, or being confirmed by macOS, marked in the steps, and what the user says they did or want.
     evidence: what in the new screen proves each part of the task happened, or what contradicts it. Name what you see. \
     missing: what is still not done, or "nothing". \
     committed: true if any step clicked or pressed something that sends, posts, submits, orders or pays, whether or not it seems to have worked. \

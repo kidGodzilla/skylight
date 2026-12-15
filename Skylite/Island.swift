@@ -174,7 +174,7 @@ struct Island: View {
 
     private var field: some View {
         HStack(spacing: 8) {
-            TextField("", text: $agent.input,
+            TextField("", text: Binding(get: { agent.input }, set: { sky.edited($0) }),
                       prompt: Text(scene == .asking || scene == .approval ? (agent.listening ? "Say or type" : "Answer") : agent.running ? "Change direction" : "What should I do?").foregroundStyle(dim))
                 .textFieldStyle(.plain).font(.system(size: 16, design: .serif)).foregroundStyle(.white)
                 .focused($typing)

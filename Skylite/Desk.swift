@@ -1,0 +1,103 @@
+import AppKit
+import ApplicationServices
+
+/// Whole-window controls through Accessibility: no small buttons to hit, and macOS confirms the result.
+enum Desk {
+    struct Item {
+        var app: String
+        var title: String
+        var element: AXUIElement
+        var pid: pid_t
+        var minimized: Bool
+        var name: String { title.isEmpty ? app : "\(app) “\(title.prefix(60))”" }
+    }
+
+    /// Windows of ordinary apps, frontmost app first. Off the main thread, since a busy app answers slowly.
+    static func items() async -> [Item] {
+        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let me = ProcessInfo.processInfo.processIdentifier
+        let apps = NSWorkspace.shared.runningApplications
+            .filter { $0.activationPolicy == .regular && $0.processIdentifier != me }
+            .map { (pid: $0.processIdentifier, name: $0.localizedName ?? "Unknown") }
+            .sorted { ($0.pid == front ? 0 : 1) < ($1.pid == front ? 0 : 1) }
+        return await Task.detached { apps.flatMap { windows(of: $0.pid, app: $0.name) } }.value
+    }
+
+    static func windows(of pid: pid_t, app: String) -> [Item] {
+        let root = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(root, 0.3)
+        return (read(root, kAXWindowsAttribute) as? [AXUIElement] ?? []).compactMap { w in
+            AXUIElementSetMessagingTimeout(w, 1)
+            guard read(w, kAXSubroleAttribute) as? String != "AXUnknown" else { return nil }
+            return Item(app: app, title: read(w, kAXTitleAttribute) as? String ?? "", element: w, pid: pid,
+                        minimized: read(w, kAXMinimizedAttribute) as? Bool ?? false)
+        }
+    }
+
+    /// The window the model means. Titles change and get shortened, so the app's name alone is enough.
+    static func find(_ target: String, in items: [Item], restoring: Bool) -> Item? {
+        let want = plain(target)
+        if let exact = items.first(where: { plain($0.name) == want && $0.minimized == restoring }) ?? items.first(where: { plain($0.name) == want }) { return exact }
+        let same = items.filter { want.contains(plain($0.app)) || (!want.isEmpty && plain($0.app).contains(want)) }
+        let titled = items.filter { !$0.title.isEmpty && (want.contains(plain($0.title)) || (want.count > 3 && plain($0.title).contains(want))) }
+        let both = titled.filter { t in same.contains { CFEqual($0.element, t.element) } }
+        for group in [both, same, titled] {
+            if let hit = group.first(where: { $0.minimized == restoring }) ?? group.first { return hit }
+        }
+        return nil
+    }
+
+    private static func plain(_ s: String) -> String { s.lowercased().filter { $0.isLetter || $0.isNumber } }
+
+    /// Does it, then checks with macOS that it happened.
+    static func perform(_ verb: String, on target: String) async throws {
+        let verb = verb.lowercased().trimmingCharacters(in: .whitespaces)
+        guard let w = find(target, in: await items(), restoring: verb == "restore") else { throw ModelError("no window called “\(target)”") }
+        try await perform(verb, on: w)
+    }
+
+    static func perform(_ verb: String, on w: Item) async throws {
+        func full() -> Bool { read(w.element, "AXFullScreen") as? Bool ?? false }
+        switch verb {
+        case "minimize":
+            if full() {  // A full-screen window can't be minimized.
+                set(w.element, "AXFullScreen", false)
+                try await until { !full() }
+                try await Task.sleep(for: .milliseconds(700))
+            }
+            set(w.element, kAXMinimizedAttribute, true)
+            try await confirm("\(w.name) would not minimize") { read(w.element, kAXMinimizedAttribute) as? Bool == true }
+        case "restore", "front":
+            set(w.element, kAXMinimizedAttribute, false)
+            AXUIElementPerformAction(w.element, kAXRaiseAction as CFString)
+            NSRunningApplication(processIdentifier: w.pid)?.activate()
+            try await confirm("\(w.name) would not come back") { read(w.element, kAXMinimizedAttribute) as? Bool != true }
+        case "close":
+            guard let button = read(w.element, kAXCloseButtonAttribute) else { throw ModelError("\(w.name) has no close button") }
+            AXUIElementPerformAction(button as! AXUIElement, kAXPressAction as CFString)  // It may ask about unsaved work, so look again.
+        case "fullscreen", "exit fullscreen":
+            let on = verb == "fullscreen"
+            set(w.element, "AXFullScreen", on)
+            try await confirm("\(w.name) would not change full screen") { full() == on }
+        default: throw ModelError("window can't “\(verb)”")
+        }
+    }
+
+    private static func confirm(_ problem: String, _ ok: () -> Bool) async throws {
+        try await until(ok)
+        if !ok() { throw ModelError(problem) }
+    }
+
+    private static func until(_ ok: () -> Bool) async throws {
+        for _ in 0..<20 where !ok() { try await Task.sleep(for: .milliseconds(100)) }
+    }
+
+    private static func read(_ e: AXUIElement, _ name: String) -> CFTypeRef? {
+        var v: CFTypeRef?
+        return AXUIElementCopyAttributeValue(e, name as CFString, &v) == .success ? v : nil
+    }
+
+    private static func set(_ e: AXUIElement, _ name: String, _ value: Bool) {
+        AXUIElementSetAttributeValue(e, name as CFString, value as CFBoolean)
+    }
+}

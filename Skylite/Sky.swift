@@ -171,8 +171,8 @@ final class Host<V: View>: NSHostingView<V> {
         }
         if !agent.input.isEmpty { result = false }  // New words replace the last outcome.
         listen()
-        if agent.input.isEmpty { typed = false } else if focused { typed = true }
-        if agent.typing != (focused || typed) { agent.typing = focused || typed }
+        if agent.input.isEmpty { typed = false }
+        if agent.typing != typed { agent.typing = typed }
         let s: Scene
         if agent.running {
             switch agent.phase {
@@ -337,7 +337,7 @@ final class Host<V: View>: NSHostingView<V> {
         } else {
             nudged = false
             let work = DispatchWorkItem { [weak self] in
-                guard let self, !self.hovering, self.agent.input.isEmpty else { return }
+                guard let self, !self.hovering, !self.typed else { return }
                 self.exit()
             }
             leave = work
@@ -349,9 +349,17 @@ final class Host<V: View>: NSHostingView<V> {
     private func enter() {
         guard hovering, !tucked else { return }
         (entry, nudged) = (true, false)
-        // A running task must not type into the field.
-        if agent.running, agent.phase == .thinking || agent.phase == .acting { agent.userDid(.scrollWheel) }
         panel.makeKey()
+        refresh()
+    }
+
+    /// A real edit, unlike speech arriving in the same field. Only this quiets the mic and pauses the task.
+    func edited(_ text: String) {
+        guard text != agent.input else { return }
+        typed = !text.isEmpty
+        agent.typing = typed
+        agent.input = text
+        if typed, agent.running, agent.phase == .thinking || agent.phase == .acting { agent.userDid(.scrollWheel) }
         refresh()
     }
 
@@ -371,6 +379,7 @@ final class Host<V: View>: NSHostingView<V> {
 
     /// A click aimed under the island must reach what is below it.
     private func tuck(for phase: Phase) {
+        if phase == .acting, focused, !typed { exit() }  // Its keystrokes must not land in the field.
         var under = false
         if phase == .acting, let p = agent.aim {
             let f = panel.frame
