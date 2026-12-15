@@ -104,14 +104,14 @@ struct Island: View {
         switch scene {
         case .closed: ""
         case .ready: "Skylite"
-        case .standby, .listening: "Listening"
+        case .standby, .listening: agent.loading ? "Getting ready" : "Listening"
         case .thinking: "Thinking"
         case .acting: "Acting"
         case .paused: "Paused"
         case .asking: "Question"
         case .approval: "Checking"
         case .done: "Done"
-        case .error: "Problem"
+        case .error: agent.steps.isEmpty ? "Problem" : "Not finished"
         }
     }
 
@@ -133,7 +133,7 @@ struct Island: View {
                 .lineLimit(1)
                 .padding(.horizontal, 18)
                 .frame(height: sky.notch.bar)
-                .padding(.bottom, sky.nudged ? 5 : 0)
+                .padding(.bottom, (bare && sky.notch.real ? 5 : 0) + (sky.nudged ? 5 : 0))
 
                 if let line {
                     Text(line.text).font(line.font).foregroundStyle(line.ink)
@@ -149,6 +149,9 @@ struct Island: View {
             }
         }
     }
+
+    /// Only the row beside the notch. It reaches past the real notch, which would otherwise cover the lit edge.
+    private var bare: Bool { line == nil && !controls && !chipsShown && scene != .asking && scene != .approval }
 
     /// One line under the notch saying what is going on.
     private var line: (text: String, font: Font, ink: Color)? {

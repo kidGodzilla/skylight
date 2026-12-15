@@ -59,6 +59,7 @@ import FluidAudio
         recorder.muted = muted
         var sent: [Float] = []  // The last utterance, in case it continues
         var pausedAt = -1, pauseText = "", lastPartial = Date.distantPast
+        var began = Date(), grew = Date(), words = ""  // When the transcript last changed
 
         while !Task.isCancelled {
             try await Task.sleep(for: .milliseconds(50))
@@ -71,22 +72,33 @@ import FluidAudio
                 hearing = true
                 if !canExtend() { sent = [] }
                 (pausedAt, pauseText) = (-1, "")
+                (began, grew, words) = (Date(), Date(), "")
             }
-            if now.quiet < 0.4 {  // Still talking: show words as they come.
+            var finished = false
+            if now.quiet < 0.4 {  // Still talking, or a noisy room: show words as they come.
                 guard Date().timeIntervalSince(lastPartial) > 0.6 else { continue }
                 lastPartial = Date()
                 let text = try await Parakeet.shared.transcribe(sent + recorder.audio)
-                if recorder.state.speaking, !text.isEmpty { onPartial(text) }
-                continue
-            }
-            if pausedAt != now.lastVoice {  // One transcription per pause.
+                guard recorder.state.speaking else { continue }
+                let heard = text.lowercased().filter(\.isLetter)
+                if heard != words { (words, grew) = (heard, Date()) }
+                if Self.isNoise(text) {  // Sound without words is not a command.
+                    if Date().timeIntervalSince(began) > 4 { _ = recorder.take() }
+                    continue
+                }
+                onPartial(text)
+                // Loudness can't tell a fan or music from a voice, but words that stop coming can.
+                finished = Date().timeIntervalSince(grew) > 1.4
+                guard finished else { continue }
+                (pausedAt, pauseText) = (recorder.state.lastVoice, text)
+            } else if pausedAt != now.lastVoice {  // One transcription per pause.
                 pauseText = try await Parakeet.shared.transcribe(sent + recorder.audio)
                 pausedAt = now.lastVoice
                 if !pauseText.isEmpty { onPartial(pauseText) }
             }
             // They may have gone on while that ran.
             let after = recorder.state
-            guard after.lastVoice == pausedAt, after.quiet >= pause else { continue }
+            guard finished || (after.lastVoice == pausedAt && after.quiet >= pause) else { continue }
 
             let new = recorder.take()
             let text = sent.isEmpty ? pauseText : try await Parakeet.shared.transcribe(new)
@@ -158,6 +170,7 @@ final class Recorder: @unchecked Sendable {
     private var total = 0          // Samples ever received, so positions stay unique
     private var voiceRun = 0, lastVoice = 0, talking = false
     private var floor: Float = 0.004, meter: Float = 0
+    private var smooth: Float = 0, lows: [Float] = [], low = Float.infinity, frames = 0
     private var lastIn: Float = 0, lastOut: Float = 0
     private var pending: [Float] = []
     private var silenced = false
@@ -220,9 +233,19 @@ final class Recorder: @unchecked Sendable {
             sum += lastOut * lastOut
         }
         let level = (sum / Float(f.count)).squareRoot()
-        // The floor follows the room between utterances, and barely moves during one, so long sentences aren't cut.
-        if level < floor { floor = max(floor * 0.9 + level * 0.1, 0.0003) } else { floor *= talking ? 1.0004 : 1.01 }
-        floor = min(floor, 0.03)
+        // The floor is the quietest moment of the last few seconds: even quick speech has gaps, and a fan has none.
+        // Pure silence is a microphone still starting, not a quiet room.
+        if level > 0.00002 {
+            smooth = smooth == 0 ? level : smooth * 0.8 + level * 0.2
+            low = min(low, smooth)
+            frames += 1
+            if frames % 25 == 0 {  // Every half second
+                lows.append(low)
+                if lows.count > 10 { lows.removeFirst() }
+                low = smooth
+            }
+            floor = min(max(min(low, lows.min() ?? low) * 1.2, 0.0002), 0.05)
+        }
         let over = 20 * log10(max(level, 1e-6) / floor)
         meter = max(min(max((over - 8) / 24, 0), 1), meter * 0.85)
 

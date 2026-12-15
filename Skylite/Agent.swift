@@ -8,6 +8,12 @@ struct Step: Identifiable {
     var total: Double { capture + firstToken + generate + act }
 }
 
+/// How a task ended. Giving up is never shown as done.
+struct Ending {
+    var text: String
+    var finished: Bool
+}
+
 /// What the loop is doing, for the interface.
 enum Phase { case idle, thinking, acting, paused, asking, approval, done, error }
 
@@ -26,6 +32,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         }
     }
     @Published var phase = Phase.idle
+    @Published private(set) var loading = false  // The speech model is on its way
     @Published var aim: CGPoint?   // Where the next click lands, top-left based
     @Published var caption = ""    // The current step, in words
     @Published private(set) var notes: [Note] = []
@@ -55,7 +62,9 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
     private var turns: [Turn] = []  // Earlier requests, in memory only
     private var before: Shot?
     private var windows: [String] = []
-    private var current: Task<String?, Error>?
+    private var current: Task<Ending?, Error>?
+    private var first: Shot?   // The screen when the task began
+    private var doubts = 0     // Times "done" turned out not to be
     private var asking = false, replied = false
     private var corrections: [String] = []  // Said mid-task, waiting to be picked up
     private var restated: String?           // The same request, said more fully
@@ -86,7 +95,10 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         ears.onPartial = { [weak self] in self?.input = $0 }
         ears.onUtterance = { [weak self] in self?.hear($0, whole: $1) }
         ears.canExtend = { [weak self] in self?.canExtend ?? false }
-        ears.onStatus = { [weak self] in if self?.running == false { self?.status = $0 } }
+        ears.onStatus = { [weak self] in
+            self?.loading = $0 != "Listening"
+            if self?.running == false { self?.status = $0 }
+        }
         ears.onError = { [weak self] in self?.listening = false; self?.status = $0; self?.phase = .error }
         if UserDefaults.standard.bool(forKey: "listening") { DispatchQueue.main.async { self.listening = true } }
         mouth.onPlaying = { [weak self] in self?.speaking = $0 }  // Don't transcribe ourselves.
@@ -167,6 +179,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         mouth.stop()
         task = pinned(text, to: Windows.name())
         (steps, history, before, resumedAt) = ([], [], nil, 0)
+        (first, doubts) = (nil, 0)
         (takenOver, clicks, keys) = (false, 0, 0)
         (corrections, restated, acted, rethink, asking) = ([], nil, false, true, false)
         running = true
@@ -178,27 +191,27 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         if speak { mouth.load() }
         beforeRun()
         work = Task {
-            var final = ""
+            var final: Ending?
             do { final = try await loop() } catch {
                 if !Task.isCancelled { status = error.localizedDescription; phase = .error }
             }
             aim = nil
             running = false
             removeNotes { $0.lasting }
-            turns.append(Turn(request: task, steps: history, outcome: final.isEmpty ? status : final))
+            turns.append(Turn(request: task, steps: history, outcome: final.map { ($0.finished ? "" : "Not finished. ") + $0.text } ?? status))
             if turns.count > 20 { turns.removeFirst() }
-            guard !final.isEmpty else {
+            guard let final else {
                 if phase != .error { phase = .idle }
                 return
             }
-            status = final
-            phase = .done
-            show(Note(final))
-            if speak { mouth.speak(final) }
+            status = final.text
+            phase = final.finished ? .done : .error
+            if final.finished { show(Note(final.text)) }
+            if speak { mouth.speak(final.text) }
         }
     }
 
-    private func loop() async throws -> String {
+    private func loop() async throws -> Ending {
         try await screen.prepare()
         for n in 1...maxSteps {
             if takenOver { try await waitForUser() }
@@ -218,23 +231,25 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
                 guard takenOver || !corrections.isEmpty || restated != nil else { throw error }
             }
         }
-        return "I stopped after \(maxSteps) steps."
+        return Ending(text: "I stopped after \(maxSteps) steps.", finished: false)
     }
 
-    /// Returns the closing sentence when the task is over.
-    private func step(_ n: Int) async throws -> String? {
+    /// Returns an ending when the task is over.
+    private func step(_ n: Int) async throws -> Ending? {
         phase = .thinking
         var t = Date()
         func lap() -> Double { defer { t = Date() }; return Date().timeIntervalSince(t) }
 
         let shot = try await screen.capture(width: width)
         let now = Windows.names()
-        if let before, !history.isEmpty {
+        if let before, !history.isEmpty, history.last?.contains("Checked the screen:") != true {
             let change = Windows.change(from: windows, to: now)
             history[history.count - 1] += shot.differs(from: before) || !change.isEmpty ? " (screen changed\(change))" : " (no visible change)"
         }
         windows = now
+        let previous = before ?? first ?? shot
         before = shot
+        if first == nil { first = shot }
         let capture = lap()
 
         // Think at the start, after the user steps in, and when a step did nothing. Otherwise be quick.
@@ -247,16 +262,36 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         caption = a.caption
         var step = Step(id: n, action: a, capture: capture, firstToken: reply.firstToken,
                         generate: reply.total - reply.firstToken)
-        if a.action == .done { steps.append(step); return a.say ?? "Done." }
-        // It sometimes says nothing is left and then clicks anyway. Believe the first part.
-        if a.saysFinished, !history.isEmpty { return "That looks done." }
+        // It is often too sure of itself, so "done" has to survive a second look at the screen.
+        if a.action == .done || (a.saysFinished && !history.isEmpty) {
+            status = "Checking it worked…"
+            let v = try await Model(effort: "low").check(task: task, earlier: turns, steps: history, claim: a.say ?? "Nothing is left to do.",
+                                                         start: (first ?? shot).jpeg, before: previous.jpeg, now: shot.jpeg)
+            while ears.hearing { try await Task.sleep(for: .milliseconds(50)) }
+            status = task
+            if a.action == .done { steps.append(step) }
+            switch v.status {
+            case .done: return Ending(text: a.action == .done ? a.say ?? v.say : v.say, finished: true)
+            case .impossible: return Ending(text: v.say, finished: false)
+            case .not_done:
+                doubts += 1
+                if doubts > 2 { return Ending(text: "I couldn't finish this. Still missing: \(v.missing)", finished: false) }
+                history.append("\(n). Checked the screen: probably not done. \(v.evidence) Still missing: \(v.missing)")
+                rethink = true
+                if v.committed {  // Trying again could send or buy it twice.
+                    try await ask("\(v.say) Try again?")
+                    return nil
+                }
+                if a.action == .done { return nil }
+            }
+        }
         if [.click, .double_click, .right_click, .scroll].contains(a.action), (try? Hands.point(a)) == nil {
             steps.append(step)
             history.append("\(n). \(a.action.rawValue) failed: x and y are required")
             return nil
         }
         if a.x != nil, let p = try? Hands.point(a) { aim = p } else if ![.type, .key].contains(a.action) { aim = nil }
-        if dryRun { steps.append(step); return "Dry run: \(a.summary)" }
+        if dryRun { steps.append(step); return Ending(text: "Dry run: \(a.summary)", finished: true) }
         if a.action == .ask {
             steps.append(step)
             try await ask(a.say ?? "What should I do next?")
@@ -282,7 +317,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
 
         // Three of the last six steps being the same one means it is going in circles.
         if a.action != .scroll, steps.dropFirst(resumedAt).suffix(6).filter({ $0.action.resembles(a) }).count >= 3 {
-            return "I'm going in circles, so I stopped."
+            return Ending(text: "I'm going in circles, so I stopped.", finished: false)
         }
         try await Task.sleep(for: .milliseconds(settle))
         return nil
