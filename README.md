@@ -2,6 +2,8 @@
 
 Talk to your Mac and it does the work. Skylight lives in the notch, sees the screen, and clicks and types for you. The model runs on your Mac. Screenshots and speech never leave it.
 
+![Skylight in the notch, moving a meeting in a calendar after being asked to read an email and make the change](docs/skylight.jpg)
+
 **Tip:** on a newer Mac, turn on Low Power Mode to avoid the extra heat and fan noise.
 
 ## Install
