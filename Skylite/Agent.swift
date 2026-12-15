@@ -8,6 +8,9 @@ struct Step: Identifiable {
     var total: Double { capture + firstToken + generate + act }
 }
 
+/// What the loop is doing, for the interface.
+enum Phase { case idle, thinking, acting, paused, asking, approval, done, error }
+
 /// The baseline loop: screenshot, think, act, settle, repeat.
 /// User input pauses it; after a short idle it looks again and carries on.
 @MainActor final class Agent: ObservableObject {
@@ -18,20 +21,35 @@ struct Step: Identifiable {
     @Published var pending: Action?
     @Published var listening = false {
         didSet {
+            guard !demo else { return }
             UserDefaults.standard.set(listening, forKey: "listening")
             listening ? ears.start() : ears.stop()
         }
     }
+    @Published var phase = Phase.idle
+    @Published var aim: CGPoint?   // Where the next click lands, top-left based
+    @Published var caption = ""    // The current step, in words
+    @Published private(set) var notes: [Note] = []
 
-    @AppStorage("width") var width = 1024
-    @AppStorage("effort") var effort = "auto"
-    @AppStorage("settle") var settle = 250
-    @AppStorage("speak") var speak = false
-    @AppStorage("dryRun") var dryRun = false
+    @AppStorage var width: Int
+    @AppStorage var effort: String
+    @AppStorage var settle: Int
+    @AppStorage var speak: Bool
+    @AppStorage var dryRun: Bool
 
     var beforeRun: () -> Void = {}
 
-    private let screen = Screen(), ears = Ears(), mouth = Mouth(), ring = Ring()
+    /// The text field is open: a running task waits, and speech leaves the field alone.
+    var typing = false { didSet { ears.muted = typing || speaking } }
+    private var speaking = false { didSet { ears.muted = typing || speaking } }
+
+    /// Fake data only: no model, mic, monitors or saved settings.
+    let demo: Bool
+    var demoLevel: Float = 0
+    /// Voice level, 0 to 1.
+    var level: Float { demo ? demoLevel : ears.level }
+
+    private let screen = Screen(), ears = Ears(), mouth = Mouth()
     private var work: Task<Void, Never>?
     private var approval: CheckedContinuation<Bool, Never>?
     private var task = ""
@@ -55,13 +73,21 @@ struct Step: Identifiable {
     private var lastEscape = Date.distantPast
     private let maxSteps = 25
 
-    init() {
+    init(demo: Bool = false) {
+        self.demo = demo
+        let store = demo ? UserDefaults(suiteName: "local.skylite.demo") : nil
+        _width = AppStorage(wrappedValue: 1024, "width", store: store)
+        _effort = AppStorage(wrappedValue: "auto", "effort", store: store)
+        _settle = AppStorage(wrappedValue: 250, "settle", store: store)
+        _speak = AppStorage(wrappedValue: false, "speak", store: store)
+        _dryRun = AppStorage(wrappedValue: false, "dryRun", store: store)
+        guard !demo else { return }
         ears.onPartial = { [weak self] in self?.input = $0 }
         ears.onUtterance = { [weak self] in self?.submit($0) }
         ears.onStatus = { [weak self] in if self?.running == false { self?.status = $0 } }
-        ears.onError = { [weak self] in self?.listening = false; self?.status = $0 }
+        ears.onError = { [weak self] in self?.listening = false; self?.status = $0; self?.phase = .error }
         if UserDefaults.standard.bool(forKey: "listening") { DispatchQueue.main.async { self.listening = true } }
-        mouth.onPlaying = { [weak self] in self?.ears.muted = $0 }  // Don't transcribe ourselves.
+        mouth.onPlaying = { [weak self] in self?.speaking = $0 }  // Don't transcribe ourselves.
         watchUser()
     }
 
@@ -73,7 +99,7 @@ struct Step: Identifiable {
     func submit(_ text: String) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         input = ""
-        guard !text.isEmpty else { return }
+        guard !text.isEmpty, !demo else { return }
         let word = text.lowercased().trimmingCharacters(in: .punctuationCharacters)
         if ["stop", "stop it", "cancel", "never mind", "nevermind"].contains(word) { return stop("Stopped by the user") }
         if running {
@@ -111,11 +137,13 @@ struct Step: Identifiable {
         if !CGPreflightScreenCaptureAccess() {
             CGRequestScreenCaptureAccess()
             status = "Allow Screen Recording, then reopen Skylite"
+            phase = .error
             return false
         }
         let prompt = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         if !dryRun, !AXIsProcessTrustedWithOptions(prompt) {
             status = "Allow Accessibility, then try again"
+            phase = .error
             return false
         }
         return true
@@ -129,6 +157,8 @@ struct Step: Identifiable {
         (corrections, rethink, asking) = ([], true, false)
         running = true
         status = text
+        (phase, aim, caption) = (.thinking, nil, "")
+        clearNotes()
         travel = 0
         ignoreUserUntil = Date().addingTimeInterval(0.8)
         if speak { mouth.load() }
@@ -136,14 +166,20 @@ struct Step: Identifiable {
         work = Task {
             var final = ""
             do { final = try await loop() } catch {
-                if !Task.isCancelled { status = error.localizedDescription }
+                if !Task.isCancelled { status = error.localizedDescription; phase = .error }
             }
-            ring.hide()
+            aim = nil
             running = false
+            removeNotes { $0.lasting }
             turns.append(Turn(request: task, steps: history, outcome: final.isEmpty ? status : final))
             if turns.count > 20 { turns.removeFirst() }
-            guard !final.isEmpty else { return }
+            guard !final.isEmpty else {
+                if phase != .error { phase = .idle }
+                return
+            }
             status = final
+            phase = .done
+            show(Note(final))
             if speak { mouth.speak(final) }
         }
     }
@@ -169,6 +205,7 @@ struct Step: Identifiable {
 
     /// Returns the closing sentence when the task is over.
     private func step(_ n: Int) async throws -> String? {
+        phase = .thinking
         var t = Date()
         func lap() -> Double { defer { t = Date() }; return Date().timeIntervalSince(t) }
 
@@ -188,6 +225,7 @@ struct Step: Identifiable {
         rethink = false
         let a = reply.action
         status = task
+        caption = a.caption
         var step = Step(id: n, action: a, capture: capture, firstToken: reply.firstToken,
                         generate: reply.total - reply.firstToken)
         if a.action == .done { steps.append(step); return a.say ?? "Done." }
@@ -198,7 +236,7 @@ struct Step: Identifiable {
             history.append("\(n). \(a.action.rawValue) failed: x and y are required")
             return nil
         }
-        if a.x != nil, let p = try? Hands.point(a) { ring.show(at: p) }
+        if a.x != nil, let p = try? Hands.point(a) { aim = p } else if ![.type, .key].contains(a.action) { aim = nil }
         if dryRun { steps.append(step); return "Dry run: \(a.summary)" }
         if a.action == .ask {
             steps.append(step)
@@ -207,11 +245,13 @@ struct Step: Identifiable {
         }
         if a.needsApproval {
             pending = a
+            phase = .approval
             let ok = await withCheckedContinuation { approval = $0 }
             try Task.checkCancellation()
             guard ok else { return "Okay, I didn't do that." }
             try await Task.sleep(for: .milliseconds(150))
         }
+        phase = .acting  // Set before the click, so the island can get out of its way.
         t = Date()
         let place = (try? Hands.point(a)).map { " in \(Windows.name(at: $0))" } ?? ""
         history.append("\(n). \(a.summary)\(place)")
@@ -234,13 +274,34 @@ struct Step: Identifiable {
     private func ask(_ question: String) async throws {
         replied = false
         status = question
+        phase = .asking
+        show(Note(question, lasting: true))
         history.append("Asked the user: \(question)")
         asking = true
-        defer { asking = false }
+        defer { asking = false; removeNotes { $0.lasting } }
         if speak { mouth.speak(question) }
         while !replied { try await Task.sleep(for: .milliseconds(100)) }
         rethink = true
         status = task
+        phase = .thinking
+    }
+
+    // MARK: Notes
+
+    /// Writes words on the screen. They fade after a reading time, on Esc, or when the next task starts.
+    func show(_ note: Note) {
+        notes.append(note)
+        guard !note.lasting else { return }
+        Task {
+            try? await Task.sleep(for: .seconds(note.readingTime))
+            removeNotes { $0.id == note.id }
+        }
+    }
+
+    func clearNotes() { removeNotes { _ in true } }
+
+    private func removeNotes(where gone: (Note) -> Bool) {
+        if notes.contains(where: gone) { notes.removeAll(where: gone) }
     }
 
     // MARK: Takeover
@@ -251,11 +312,11 @@ struct Step: Identifiable {
         current?.cancel()
         answer(false)
         mouth.stop()
-        ring.hide()
+        (phase, aim) = (.paused, nil)
     }
 
     private var userIsBusy: Bool {
-        Date().timeIntervalSince(lastUserInput) < idle || NSEvent.pressedMouseButtons != 0 || !input.isEmpty
+        Date().timeIntervalSince(lastUserInput) < idle || NSEvent.pressedMouseButtons != 0 || !input.isEmpty || typing
     }
 
     private func waitForUser() async throws {
@@ -264,6 +325,7 @@ struct Step: Identifiable {
         history.append("User took over: \(clicks) clicks, \(keys) keys pressed")
         (takenOver, clicks, keys, travel, resumedAt, rethink) = (false, 0, 0, 0, steps.count, true)
         status = "Checking what changed…"
+        phase = .thinking
     }
 
     /// Real input pauses the task. Esc twice always stops.
@@ -285,6 +347,7 @@ struct Step: Identifiable {
 
     private func checkEscape(_ e: NSEvent) {
         guard e.keyCode == 53 else { return }
+        removeNotes { !$0.lasting }
         if Date().timeIntervalSince(lastEscape) < 1 { stop("Stopped") }
         lastEscape = Date()
     }
@@ -304,25 +367,4 @@ struct Step: Identifiable {
         }
         if !takenOver { takeOver() }
     }
-}
-
-/// Click-through ring showing where the next click lands.
-@MainActor final class Ring {
-    private lazy var window: NSWindow = {
-        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 44, height: 44), styleMask: .borderless, backing: .buffered, defer: false)
-        w.isOpaque = false
-        w.backgroundColor = .clear
-        w.ignoresMouseEvents = true
-        w.level = .screenSaver
-        w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        w.contentView = NSHostingView(rootView: Circle().strokeBorder(.tint, lineWidth: 4))
-        return w
-    }()
-
-    func show(at p: CGPoint) {  // p is top-left based, AppKit is bottom-left based.
-        window.setFrameOrigin(NSPoint(x: p.x - 22, y: CGDisplayBounds(CGMainDisplayID()).height - p.y - 22))
-        window.orderFrontRegardless()
-    }
-
-    func hide() { window.orderOut(nil) }
 }
