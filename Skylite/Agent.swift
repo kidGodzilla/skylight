@@ -29,9 +29,11 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
             guard !demo else { return }
             UserDefaults.standard.set(listening, forKey: "listening")
             listening ? ears.start() : ears.stop()
+            if !listening { loading = false; if !typing { input = "" } }
         }
     }
     @Published var phase = Phase.idle
+    @Published private(set) var ignored = false  // Just heard something that wasn't for it
     @Published private(set) var loading = false  // The speech model is on its way
     @Published var aim: CGPoint?   // Where the next click lands, top-left based
     @Published var caption = ""    // The current step, in words
@@ -66,6 +68,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
     private var before: Shot?
     private var windows: [String] = []
     private var seen: [Control] = []
+    private var noted = 0      // How much of the history has its result written down
     private var warned = false  // Told once that it is repeating itself
     private var current: Task<Ending?, Error>?
     private var first: Shot?   // The screen when the task began
@@ -76,6 +79,9 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
     private var corrections: [String] = []  // Said mid-task, waiting to be picked up
     private var restated: String?           // The same request, said more fully
     private var acted = false
+    private var judging = 0                  // Words heard, not yet known to be for us
+    private var judge: Task<Void, Never>?
+    private var overheard: [(text: String, at: Date)] = []  // In memory only, and forgotten after two minutes
     private var spoken = false               // The task came by voice
     private var rethink = true              // Think before the next step
 
@@ -107,7 +113,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         ears.onPartial = { [weak self] in
             guard self?.typing == false else { return }
             self?.input = $0
-            if !$0.isEmpty, self?.running == false { self?.clearNotes() }  // The last answer makes way.
+            if !$0.isEmpty, self?.running == false, self?.aside == false { self?.clearNotes() }  // The last answer makes way.
         }
         ears.onUtterance = { [weak self] in if self?.typing == false { self?.hear($0, whole: $1) } }
         ears.canExtend = { [weak self] in self?.canExtend ?? false }
@@ -127,10 +133,45 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
     }
 
     /// A spoken request nothing has been done for yet. More speech belongs to it.
-    private var canExtend: Bool { spoken && running && !acted && !asking }
+    private var canExtend: Bool { (spoken && running && !acted && !asking) || (judging > 0 && !running) }
 
-    private func hear(_ text: String, whole: String?) {
-        if let whole, canExtend, !isStop(text) {
+    /// People nearby are talking to each other, so there is no point waiting for them to finish.
+    private var aside: Bool { overheard.last.map { Date().timeIntervalSince($0.at) < 15 } ?? false }
+
+    /// Never act or reply over someone talking to us.
+    private func hush() async throws {
+        while (ears.hearing && !aside) || judging > 0 { try await Task.sleep(for: .milliseconds(50)) }
+    }
+
+    /// Speech may be meant for someone else, so it has to be judged first. Typing never is.
+    func hear(_ text: String, whole: String? = nil) {
+        if isStop(text) { return submit(text) }
+        let late = checking, earlier = judge
+        judging += 1
+        if !asking, phase == .thinking { current?.cancel() }  // Frees the model to judge this at once.
+        judge = Task {
+            await earlier?.value
+            // The start of this sentence was ignored on its own, so judge all of it.
+            let words = whole != nil && !running ? whole! : text
+            overheard.removeAll { Date().timeIntervalSince($0.at) > 120 }
+            let ours = (try? await Model(effort: "off").isForUs(words, doing: running ? task : nil, question: waiting ? status : nil, earlier: turns, overheard: overheard.suffix(6).map(\.text))) ?? true
+            judging -= 1
+            if ours {
+                overheard = []
+                if running, late { checking = true }
+                take(words, whole: whole)
+            } else {
+                overheard.append((words, Date()))
+                if !typing { input = "" }
+                ignored = true
+                let count = overheard.count
+                Task { try? await Task.sleep(for: .seconds(2.5)); if count == overheard.count || overheard.isEmpty { ignored = false } }
+            }
+        }
+    }
+
+    private func take(_ text: String, whole: String?) {
+        if let whole, spoken, running, !acted, !asking {
             input = ""
             restated = whole
             (latest, status) = (text, text)
@@ -203,7 +244,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         task = pinned(text, to: world.name())
         (steps, history, before, resumedAt) = ([], [], nil, 0)
         (first, doubts, checking, upNext) = (nil, 0, false, nil)
-        (warned, seen) = (false, [])
+        (warned, seen, noted) = (false, [], 0)
         (takenOver, clicks, keys) = (false, 0, 0)
         (corrections, restated, acted, rethink, asking) = ([], nil, false, true, false)
         running = true
@@ -241,9 +282,10 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         try await world.prepare()
         for n in 1...maxSteps {
             if takenOver { try await waitForUser() }
+            while judging > 0 { try await Task.sleep(for: .milliseconds(30)) }
             if let full = restated {
                 task = pinned(full, to: world.name())
-                (restated, history, before, rethink) = (nil, [], nil, true)
+                (restated, history, before, rethink, noted) = (nil, [], nil, true, 0)
             }
             for c in corrections {  // What they said last is the task now. The old request only explains it.
                 history.append("User corrected you: “\(c)”")
@@ -254,14 +296,17 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
             current = t
             do {
                 let final = try await withTaskCancellationHandler { try await t.value } onCancel: { t.cancel() }
-                if let final, corrections.isEmpty, restated == nil { return final }
+                if let final, corrections.isEmpty, restated == nil, judging == 0 { return final }
             } catch {
                 try Task.checkCancellation()
-                guard takenOver || !corrections.isEmpty || restated != nil else { throw error }
+                guard takenOver || !corrections.isEmpty || restated != nil || judging > 0 || resumed(error) else { throw error }
             }
         }
         return Ending(text: "I stopped after \(maxSteps) steps.", finished: false)
     }
+
+    /// A step dropped to judge some words, which turned out not to be for us, is simply taken again.
+    private func resumed(_ e: Error) -> Bool { e is CancellationError || (e as? URLError)?.code == .cancelled }
 
     /// Returns an ending when the task is over.
     /// Keys that work without anything to see, so they aren't mistaken for failures.
@@ -278,10 +323,11 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         let shot = try await world.capture(width: width)
         let now = world.names(at: nil)
         let controls = await world.controls()
-        if let before, !history.isEmpty, history.last?.contains("Checked the screen:") != true, history.last?.hasPrefix("You are repeating") != true {
+        if let before, history.count > noted, history.last?.contains("Checked the screen:") != true, history.last?.hasPrefix("You are repeating") != true {
             let change = Windows.change(from: windows, to: now) + (windows.first == now.first ? Control.change(from: seen, to: controls) : "")
             history[history.count - 1] += shot.differs(from: before) || !change.isEmpty ? " (screen changed\(change))" : Self.quiet(steps.last) ?? " (no visible change)"
         }
+        noted = history.count  // A step taken again after an interruption is not described twice.
         (windows, seen) = (now, controls)
         let minimized = await world.minimized()
         let previous = before ?? first ?? shot
@@ -292,7 +338,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         // Think at the start, after the user steps in, and when a step did nothing. Otherwise be quick.
         let think = rethink || history.last?.hasSuffix("(no visible change)") == true
         let reply = try await Model(effort: effort == "auto" ? (think ? "low" : "off") : effort).next(task: task, earlier: turns, steps: history, window: now.first ?? "none", windows: now, minimized: minimized, controls: controls, jpeg: shot.jpeg)
-        while ears.hearing { try await Task.sleep(for: .milliseconds(50)) }  // Never act or reply over someone talking.
+        try await hush()  // Never act or reply over someone talking.
         rethink = false
         var a = reply.action
         var needsClick = a.action == .fill
@@ -313,7 +359,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
             defer { checking = false }
             let v = try await Model(effort: "low").check(task: task, earlier: turns, steps: history, claim: a.say ?? "Nothing is left to do.", controls: controls,
                                                          start: (first ?? shot).jpeg, before: previous.jpeg, now: shot.jpeg)
-            while ears.hearing { try await Task.sleep(for: .milliseconds(50)) }
+            try await hush()
             status = latest
             if a.action == .done { steps.append(step) }
             switch v.status {

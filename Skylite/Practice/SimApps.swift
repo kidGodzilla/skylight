@@ -97,6 +97,7 @@ final class Compose: SimApp {
     private func send() {
         guard !fields["to"]!.isEmpty else { return }
         mail.outbox.append(Sent(to: fields["to"]!, subject: fields["subject"]!, body: fields["body"]!)); open = false
+        mail.messages.append(Message(from: "To \(fields["to"]!)", subject: fields["subject"]!, body: fields["body"]!, folder: "Sent"))
     }
     override func text(_ s: String) { if let f = focus { fields[f]! += s } }
     override func key(_ k: String) {

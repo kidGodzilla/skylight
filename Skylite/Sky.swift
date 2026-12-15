@@ -39,6 +39,7 @@ final class Panel: NSPanel {
 /// Reports the pointer, also while another app is active.
 final class Host<V: View>: NSHostingView<V> {
     var onHover: (Bool) -> Void = { _ in }
+    var choices: () -> NSMenu? = { nil }
     private var area: NSTrackingArea?
 
     override func updateTrackingAreas() {
@@ -51,7 +52,21 @@ final class Host<V: View>: NSHostingView<V> {
 
     override func mouseEntered(with e: NSEvent) { onHover(true) }
     override func mouseExited(with e: NSEvent) { onHover(false) }
+    override func rightMouseDown(with e: NSEvent) { if let m = choices() { NSMenu.popUpContextMenu(m, with: e, for: self) } }
+    override func mouseDown(with e: NSEvent) { e.modifierFlags.contains(.control) ? rightMouseDown(with: e) : super.mouseDown(with: e) }
     override func acceptsFirstMouse(for e: NSEvent?) -> Bool { true }
+}
+
+/// A menu item that runs a closure.
+final class Choice: NSMenuItem {
+    private let act: () -> Void
+    init(_ title: String, _ key: String, _ act: @escaping () -> Void) {
+        self.act = act
+        super.init(title: title, action: #selector(run), keyEquivalent: key)
+        target = self
+    }
+    required init(coder: NSCoder) { fatalError() }
+    @objc private func run() { act() }
 }
 
 /// Owns the island over the notch and the click-through sheet of light and words under it.
@@ -105,6 +120,7 @@ final class Host<V: View>: NSHostingView<V> {
         let host = Host(rootView: Island(sky: self, agent: agent))
         host.sizingOptions = []
         host.onHover = { [weak self] in self?.hover($0) }
+        host.choices = { [weak self] in self?.menu() }
         panel.contentView = host
 
         sheet = NSWindow(contentRect: notch.screen, styleMask: .borderless, backing: .buffered, defer: false)
@@ -139,6 +155,22 @@ final class Host<V: View>: NSHostingView<V> {
                                                           name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
         refresh()
     }
+
+    /// Right-click anywhere on the island.
+    private func menu() -> NSMenu {
+        let m = NSMenu()
+        func add(_ title: String, _ key: String = "", _ act: @escaping () -> Void) { m.addItem(Choice(title, key, act)) }
+        add(agent.listening ? "Turn Microphone Off" : "Turn Microphone On") { [weak self] in self?.agent.listening.toggle() }
+        if agent.running { add("Stop Task") { [weak self] in self?.agent.stop("Stopped") } }
+        m.addItem(.separator())
+        if agent.running || !agent.steps.isEmpty { add("Show Steps") { [weak self] in self?.reveal(.steps) } }
+        add("Settings") { [weak self] in self?.reveal(.settings) }
+        m.addItem(.separator())
+        add("Quit Skylite", "q") { NSApp.terminate(nil) }
+        return m
+    }
+
+    private func reveal(_ d: Drawer) { more = true; drawer = d }
 
     private func style(_ w: NSWindow) {
         w.isOpaque = false

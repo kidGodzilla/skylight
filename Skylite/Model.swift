@@ -247,8 +247,33 @@ struct Model {
         return v
     }
 
+    private static let listener = """
+    You are the ear of an assistant that operates the user's Mac by voice. The microphone is always on, so it also hears the user talking to \
+    other people, on calls, to themselves, and other voices or videos. Decide whether the newest words are meant for the assistant.
+    For the assistant: a request, a question it could answer from the Mac, a change or correction to what it is doing, an answer to its question, \
+    or the same thing said again after it was ignored. Requests need no name or polite form. Words may be misheard: a short command that sounds like something people do on a computer is one. \
+    With no conversation going on, a question about the user's own messages, files, plans or purchases is for the assistant.
+    Not for the assistant: talk to someone else, half of a phone call, small talk, thinking aloud, narration, filler, \
+    and requests only a person could do ("can you grab me a coffee", "save me a seat"). \
+    A conversation going on just before makes more talk of the same kind likely, but a clear request for the Mac still counts. \
+    Words that merely mention an app, an email or a meeting are not a request. If it is a fragment with no clear request, it is not for the assistant.
+    Reply with listener: who the words are addressed to and why, under 10 words; then for_assistant.
+    """
+
+    /// Whether something overheard was meant for us. Words only, so it is quick.
+    func isForUs(_ words: String, doing: String?, question: String?, earlier: [Turn], overheard: [String]) async throws -> Bool {
+        struct Answer: Codable { var for_assistant: Bool }
+        let (out, _) = try await ask("""
+        The assistant is \(question.map { "waiting for an answer to its question: “\($0)”" } ?? doing.map { "busy with: \($0)" } ?? "idle").
+        Its last requests: \(earlier.isEmpty ? "none" : earlier.suffix(3).map { "“\($0.request)”" }.joined(separator: "; "))
+        Heard just before and ignored: \(overheard.isEmpty ? "nothing" : overheard.map { "“\($0)”" }.joined(separator: " "))
+        Newest words: “\(words)”
+        """, jpeg: nil, system: Self.listener, schema: #"{"type":"object","properties":{"listener":{"type":"string"},"for_assistant":{"type":"boolean"}},"required":["listener","for_assistant"],"additionalProperties":false}"#)
+        return try JSONDecoder().decode(Answer.self, from: Data(out.utf8)).for_assistant
+    }
+
     /// The image goes first, so a second question about the same screenshot reuses the server's cache.
-    private func ask(_ text: String, jpeg: Data, then more: [Data] = [], system: String = Self.system, schema: String) async throws -> (text: String, firstToken: Double) {
+    private func ask(_ text: String, jpeg: Data?, then more: [Data] = [], system: String = Self.system, schema: String) async throws -> (text: String, firstToken: Double) {
         let body: [String: Any] = [
             "model": name, "temperature": 0, "stream": true, "reasoning_effort": effort,
             "max_tokens": effort == "off" ? 400 : 2000,
@@ -256,7 +281,7 @@ struct Model {
                                 "json_schema": ["name": "reply", "strict": true, "schema": "@SCHEMA@"]],
             "messages": [
                 ["role": "system", "content": system],
-                ["role": "user", "content": ([jpeg] + more).map {
+                ["role": "user", "content": ([jpeg].compactMap { $0 } + more).map {
                     ["type": "image_url", "image_url": ["url": "data:image/jpeg;base64," + $0.base64EncodedString()]] as [String: Any]
                 } + [["type": "text", "text": text]]],
             ],

@@ -104,7 +104,7 @@ struct Island: View {
         switch scene {
         case .closed: ""
         case .ready: "Skylite"
-        case .standby, .listening: agent.loading ? "Getting ready" : "Listening"
+        case .standby, .listening: agent.loading ? "Getting ready" : agent.ignored ? "Not for me" : "Listening"
         case .thinking: "Thinking"
         case .acting: "Acting"
         case .paused: "Paused"
@@ -126,7 +126,10 @@ struct Island: View {
                     Text(word).font(.label).foregroundStyle(tint)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     Color.clear.frame(width: sky.notch.gap)
-                    Group { if agent.running, !agent.steps.isEmpty { Text("Step \(agent.steps.count + 1)") } }
+                    HStack(spacing: 6) {
+                        if agent.running, !agent.steps.isEmpty { Text("Step \(agent.steps.count + 1)") }
+                        if controls { mic }
+                    }
                         .font(.label).monospacedDigit().foregroundStyle(dim)
                         .frame(maxWidth: .infinity, alignment: .trailing)
                 }
@@ -172,6 +175,20 @@ struct Island: View {
         }
     }
 
+    private var mic: some View {
+        Button { agent.listening.toggle() } label: {
+            Image(systemName: agent.listening ? "mic.fill" : "mic.slash.fill")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(agent.listening ? .black : .white.opacity(0.85))
+                .frame(width: 30, height: 22)
+                .background(agent.listening ? Color.day : .white.opacity(0.14), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .frame(height: sky.notch.bar).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(agent.listening ? "Turn microphone off" : "Turn microphone on")
+        .accessibilityLabel(agent.listening ? "Turn microphone off" : "Turn microphone on")
+    }
+
     private var field: some View {
         HStack(spacing: 8) {
             TextField("", text: Binding(get: { agent.input }, set: { sky.edited($0) }),
@@ -195,7 +212,6 @@ struct Island: View {
 
     private var chips: some View {
         HStack(spacing: 6) {
-            Button("Listen") { agent.listening.toggle() }.buttonStyle(Chip(on: agent.listening))
             if !agent.steps.isEmpty || agent.running {
                 Button("Steps") { sky.drawer = sky.drawer == .steps ? nil : .steps }.buttonStyle(Chip(on: sky.drawer == .steps))
             }

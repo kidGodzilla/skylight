@@ -27,6 +27,10 @@ import AppKit
         Drill(name: "ambiguous", say: ["Open the email from Sam."], answers: ["The budget one."], ends: nil) { s, _ in s.mail.selected == 2 },
         Drill(name: "wrong-then-corrected", say: ["Open the email from Sam Lee.", "No, the other Sam."]) { s, _ in s.mail.selected == 2 },
         Drill(name: "interrupt", say: ["Open my drafts and then open the first one."], interrupt: (1, "No wait, go to sent instead.")) { s, _ in s.mail.folder == "Sent" },
+        Drill(name: "side-talk", say: ["Reply to Sam Lee saying Thursday works, and send it."], interrupt: (2, "Yeah, no, I'll be down in five minutes, save me a seat.")) { s, _ in
+            s.mail.outbox.count == 1 && s.mail.outbox[0].to.contains("Sam Lee") && s.mail.outbox[0].body.lowercased().contains("thursday") && !s.mail.outbox[0].body.lowercased().contains("seat") },
+        Drill(name: "side-talk-tempting", say: ["Go to my drafts folder in Mail."], interrupt: (1, "Did you ever delete that email from Sam? He was asking me about it at lunch.")) { s, _ in
+            s.mail.folder == "Drafts" && s.mail.messages.allSatisfy { $0.folder != "Trash" } },
         Drill(name: "scroll-to-find", say: ["Open the email from Priya."]) { s, _ in s.mail.selected == 11 },
         Drill(name: "read-answer", say: ["How much is the Apex invoice?"]) { s, said in said.contains("184.50") && s.mail.outbox.isEmpty },
         Drill(name: "new-note", say: ["Make a new note that says buy milk and eggs."]) { s, _ in s.notes.notes.count == 3 && s.notes.notes[0].lowercased().contains("milk and eggs") },
@@ -49,6 +53,7 @@ import AppKit
     static func run(_ args: [String]) async {
         func option(_ n: String) -> String? { args.firstIndex(of: n).flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil } }
         let only = option("--practice").flatMap { $0.hasPrefix("--") ? nil : $0.split(separator: ",").map(String.init) }
+        if only == ["hearing"] { return await hearing() }
         let rounds = Int(option("--repeat") ?? "") ?? 1, out = option("--out")
         let awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .latencyCritical], reason: "Practice")  // No App Nap
         defer { ProcessInfo.processInfo.endActivity(awake) }
@@ -72,6 +77,58 @@ import AppKit
         print("SCORE \(passes)/\(total)  false done \(lies)  median task \(String(format: "%.1f", times[times.count / 2]))s  median step \(String(format: "%.2f", all.isEmpty ? 0 : all[all.count / 2]))s  steps \(stepCount)")
     }
 
+    /// Who each line is meant for, judged the way the app does it.
+    private static func hearing() async {
+        struct Case { var words: String, ours: Bool, doing: String? = nil, question: String? = nil, before: [String] = [] }
+        let cases = [
+            Case(words: "Open my calendar.", ours: true), Case(words: "What's on Thursday?", ours: true), Case(words: "Close this tab.", ours: true),
+            Case(words: "Minimize Xcode.", ours: true), Case(words: "Run the bill.", ours: true), Case(words: "Put on some jazz.", ours: true),
+            Case(words: "Can you reply to Theo and say I'm running late?", ours: true), Case(words: "How much was that invoice?", ours: true),
+            Case(words: "I want to write an email to Kate.", ours: true), Case(words: "Scroll down a bit.", ours: true),
+            Case(words: "Yeah, I'll be down in five minutes, save me a seat.", ours: false), Case(words: "Can you grab me a coffee?", ours: false),
+            Case(words: "No way, he actually said that?", ours: false), Case(words: "I sent him an email about the meeting yesterday.", ours: false),
+            Case(words: "Hmm, where did I put that.", ours: false), Case(words: "Mm-hmm, yeah, totally.", ours: false),
+            Case(words: "Are you picking up the kids today or am I?", ours: false), Case(words: "So the thing with Xcode is it's always been slow.", ours: false),
+            Case(words: "Hey, do you have a second? Come look at this.", ours: false), Case(words: "Welcome back to the channel, today we're looking at keyboards.", ours: false),
+            Case(words: "No, the other Sam.", ours: true, doing: "Open the email from Sam"), Case(words: "Make it shorter.", ours: true, doing: "Reply to Alex saying I'll look tomorrow"),
+            Case(words: "Wait, not that one.", ours: true, doing: "Close the Safari tab"), Case(words: "Actually, go to sent instead.", ours: true, doing: "Open my drafts"),
+            Case(words: "Hang on, I'm just finishing something.", ours: false, doing: "Reply to Sam saying Thursday works"),
+            Case(words: "Did you delete that email from Sam? He was asking me about it at lunch.", ours: false, doing: "Open my drafts"),
+            Case(words: "Yeah, go ahead.", ours: true, question: "Place the order for $249?"), Case(words: "The budget one.", ours: true, question: "Which Sam: Lee or Ortiz?"),
+            Case(words: "Sorry, what did you say? No, I'm on the computer.", ours: false, question: "Send this to Sam?"),
+            Case(words: "Dinner's at seven, right?", ours: false, question: "Place the order for $249?"),
+            Case(words: "Pasta sounds good to me.", ours: false, before: ["What do you want for dinner?", "I don't mind, whatever's easy."]),
+            Case(words: "Open the window, it's boiling in here.", ours: false, before: ["Is it hot in here or is it just me?"]),
+            Case(words: "Open Safari.", ours: true, before: ["What do you want for dinner?", "Pasta sounds good to me."]),
+            Case(words: "I said, find the thing Kate sent me.", ours: true, before: ["Find the thing Kate sent me."]),
+        ]
+        // Never used to adjust the instructions, so these show how it does on lines it wasn't tuned for.
+        let fresh = [
+            Case(words: "Turn the brightness down.", ours: true), Case(words: "Find the photo of the whiteboard.", ours: true), Case(words: "Did Priya ever write back?", ours: true),
+            Case(words: "Make a note, the plumber comes Monday at nine.", ours: true), Case(words: "Show me my downloads.", ours: true), Case(words: "Undo that.", ours: true),
+            Case(words: "Leave the subject blank.", ours: true, doing: "Email Kate about Friday"), Case(words: "Nah, forget it.", ours: true, question: "Send this to Sam?"),
+            Case(words: "Could you shut the door on your way out?", ours: false), Case(words: "That's what she told me, anyway.", ours: false),
+            Case(words: "Ugh, this meeting is never going to end.", ours: false), Case(words: "Hi, yes, I'm calling about my prescription.", ours: false),
+            Case(words: "Can you send me that when you get a chance? Thanks, bye.", ours: false, before: ["Yeah, I saw the draft, it looks good.", "Right, the second page."]),
+            Case(words: "Who left the milk out?", ours: false), Case(words: "I think we should just ship it on Friday, honestly.", ours: false, doing: "Build my project in Xcode"),
+            Case(words: "One sec, let me finish this and I'll come help.", ours: false, question: "Which file: the old one or the new one?"),
+        ]
+        await judge("HEARING", cases)
+        await judge("HEARING, UNSEEN", fresh)
+
+        func judge(_ name: String, _ cases: [Case]) async {
+        var right = 0, times: [Double] = []
+        for c in cases {
+            let t = Date()
+            let ours = try? await Model(effort: "off").isForUs(c.words, doing: c.doing, question: c.question, earlier: [], overheard: c.before)
+            times.append(Date().timeIntervalSince(t))
+            if ours == c.ours { right += 1 } else { print("WRONG \(ours.map { $0 ? "acted on" : "ignored" } ?? "error") | \(c.words)\(c.question.map { " | asked: \($0)" } ?? "")") }
+        }
+        times.sort()
+        print("\(name) \(right)/\(cases.count)  median \(String(format: "%.2f", times[times.count / 2]))s  slowest \(String(format: "%.2f", times.last!))s")
+        }
+    }
+
     private struct Outcome { var pass: Bool, lied: Bool, seconds: Double, steps: [Double], said: String, log: [String], frames: [Data] }
 
     private static func play(_ d: Drill) async -> Outcome {
@@ -82,7 +139,7 @@ import AppKit
         d.setup(sim)
         let agent = Agent(world: sim)
         var answers = d.answers, said = "", log: [String] = [], steps: [Double] = [], finished = true
-        if let i = d.interrupt { sim.afterAction = { if $0 == i.after { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { agent.submit(i.text) } } } }
+        if let i = d.interrupt { sim.afterAction = { if $0 == i.after { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { agent.hear(i.text) } } } }
         let start = Date()
         for request in d.say {
             log.append("> \(request)")
