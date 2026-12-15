@@ -1,0 +1,220 @@
+import AppKit
+import AVFoundation
+import FluidAudio
+
+/// First launch, from a fresh install to a working app. Every step looks at the real state, so it can be left and picked up again.
+@MainActor final class Setup: ObservableObject {
+    enum Step: Int, CaseIterable { case welcome, screen, control, microphone, download, voice, ready }
+    enum Permission { case needed, waiting, granted, denied }
+
+    @Published var step = Step.welcome
+    @Published private(set) var screen = Permission.needed       // .waiting: allowed in Settings, then needs a reopen
+    @Published private(set) var control = Permission.needed
+    @Published private(set) var microphone = Permission.needed
+    @Published private(set) var model = Engine.State.idle
+    @Published private(set) var speech = 0.0                     // Speech model, 0 to 1
+    @Published private(set) var speechProblem: String?
+    @Published private(set) var words = ""                       // Live words in the voice step
+    @Published private(set) var heard = false
+    @Published private(set) var voiceProblem: String?
+    @Published private(set) var needsMove = false                // Running from the disk image
+    @Published private(set) var blocker: String?                 // This Mac can't run it
+    @Published private(set) var caution: String?                 // It can, but not comfortably
+    var level: Float { fake ? 0.5 : ears.level }                 // Mic level, 0 to 1
+
+    /// Called once, at the end.
+    var onFinish: (_ openDemo: Bool) -> Void = { _ in }
+
+    private let fake: Bool
+    private let engine: Engine
+    private let ears = Ears()
+    private var poll: Timer?
+    private var speechWork: Task<Void, Never>?
+
+    static var finished: Bool {
+        get { UserDefaults.standard.bool(forKey: "setupFinished") }
+        set { UserDefaults.standard.set(newValue, forKey: "setupFinished") }
+    }
+
+    /// Something it can't work without is gone, such as a permission turned off later.
+    static var needed: Bool {
+        !finished || !CGPreflightScreenCaptureAccess() || !AXIsProcessTrusted() || AVCaptureDevice.authorizationStatus(for: .audio) != .authorized
+            || !AsrModels.modelsExist(at: AsrModels.defaultCacheDirectory(for: .v2), version: .v2)
+    }
+
+    init(engine: Engine = .shared) {
+        (self.engine, fake) = (engine, false)
+        look()
+        needsMove = Bundle.main.bundlePath.hasPrefix("/Volumes/") || Bundle.main.bundlePath.contains("/AppTranslocation/")
+        checkMac()
+        if UserDefaults.standard.bool(forKey: "setupStarted") { step = firstUnmet }
+        engine.$state.receive(on: DispatchQueue.main).assign(to: &$model)
+        poll = Timer.scheduledTimer(withTimeInterval: 0.7, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.look() } }
+    }
+
+    /// Made-up state, for pictures of every step. Touches nothing.
+    init(fake step: Step, screen: Permission = .needed, control: Permission = .needed, microphone: Permission = .needed, model: Engine.State = .idle, speech: Double = 0,
+         words: String = "", heard: Bool = false, blocker: String? = nil, caution: String? = nil, needsMove: Bool = false) {
+        (fake, engine) = (true, Engine())
+        (self.step, self.screen, self.control, self.microphone, self.model, self.speech) = (step, screen, control, microphone, model, speech)
+        (self.words, self.heard, self.blocker, self.caution, self.needsMove) = (words, heard, blocker, caution, needsMove)
+    }
+
+    private var firstUnmet: Step {
+        if screen != .granted { return .screen }
+        if control != .granted { return .control }
+        if microphone != .granted { return .microphone }
+        return .download
+    }
+
+    private func checkMac() {
+        let memory = Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824
+        let free = (try? FileManager.default.homeDirectoryForCurrentUser.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage ?? .max
+        let need = Engine.downloaded ? 0 : max(0, Engine.size - Engine.onDisk()) + 3_000_000_000
+        if memory < 31 { blocker = "Skylight needs 32 GB of memory. This Mac has \(Int(memory.rounded())) GB." }
+        else if free < need { blocker = "Skylight needs \(need / 1_000_000_000) GB of free space. This Mac has \(free / 1_000_000_000) GB." }
+        else if memory < 47 { caution = "The model uses about 22 GB of memory. Close big apps while you use it." }
+    }
+
+    private func look() {
+        if CGPreflightScreenCaptureAccess() { if screen != .granted { screen = .granted } }
+        if AXIsProcessTrusted() { if control != .granted { control = .granted } }
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized: if microphone != .granted { microphone = .granted }
+        case .denied, .restricted: if microphone != .denied { microphone = .denied }
+        default: break
+        }
+    }
+
+    // MARK: Moving on
+
+    var canContinue: Bool {
+        switch step {
+        case .welcome: blocker == nil && !needsMove
+        case .screen: screen == .granted
+        case .control: control == .granted
+        case .microphone: microphone == .granted
+        case .download: model == .ready && speech >= 1
+        case .voice: heard
+        case .ready: true
+        }
+    }
+
+    func next() {
+        guard !fake, canContinue || step == .voice, let n = Step(rawValue: step.rawValue + 1) else { return }
+        go(n)
+    }
+
+    func back() {
+        guard !fake, let p = Step(rawValue: step.rawValue - 1) else { return }
+        go(p)
+    }
+
+    private func go(_ s: Step) {
+        if step == .welcome { UserDefaults.standard.set(true, forKey: "setupStarted") }
+        if step == .voice { ears.stop() }
+        step = s
+        if s == .download { arrive() }
+        if s == .voice { listen() }
+    }
+
+    // MARK: Permissions
+
+    func allowScreen() {
+        guard !fake else { return }
+        CGRequestScreenCaptureAccess()
+        screen = CGPreflightScreenCaptureAccess() ? .granted : .waiting
+    }
+    func allowControl() {
+        guard !fake else { return }
+        let ok = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+        control = ok ? .granted : .waiting
+    }
+    func allowMicrophone() {
+        guard !fake else { return }
+        microphone = .waiting
+        Task { microphone = await AVCaptureDevice.requestAccess(for: .audio) ? .granted : .denied }
+    }
+    func openSettings() {
+        guard !fake else { return }
+        let pane = [Step.screen: "Privacy_ScreenCapture", .control: "Privacy_Accessibility", .microphone: "Privacy_Microphone"][step] ?? "Privacy"
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)")!)
+    }
+
+    /// Screen Recording only takes effect in a fresh start.
+    func reopen() { if !fake { Self.relaunch(Bundle.main.bundleURL) } }
+
+    static func relaunch(_ app: URL) {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/sh")
+        p.arguments = ["-c", "while kill -0 $0 2>/dev/null; do sleep 0.1; done; open \"$1\"", "\(ProcessInfo.processInfo.processIdentifier)", app.path]
+        try? p.run()
+        NSApp.terminate(nil)
+    }
+
+    /// Copies itself to Applications and starts from there. Never replaces another copy without asking.
+    func moveToApplications() {
+        guard !fake else { return }
+        let to = URL(fileURLWithPath: "/Applications/Skylight.app"), fm = FileManager.default
+        do {
+            if fm.fileExists(atPath: to.path) {
+                let a = NSAlert()
+                a.messageText = "Replace the Skylight in Applications?"
+                a.informativeText = "The copy there goes to the Trash. Your settings stay."
+                a.addButton(withTitle: "Replace"); a.addButton(withTitle: "Cancel")
+                guard a.runModal() == .alertFirstButtonReturn else { return }
+                try fm.trashItem(at: to, resultingItemURL: nil)
+            }
+            try fm.copyItem(at: Bundle.main.bundleURL, to: to)
+            Self.relaunch(to)
+        } catch { blocker = "Drag Skylight into Applications in Finder, then open it there. (\(error.localizedDescription))" }
+    }
+
+    // MARK: Models
+
+    /// On reaching the step: load what is already here. Downloading waits for a click.
+    private func arrive() {
+        if Engine.downloaded { engine.start() } else if engine.state == .idle { engine.start() }  // Reports .missing, or finds a running server
+        if AsrModels.modelsExist(at: AsrModels.defaultCacheDirectory(for: .v2), version: .v2) { getSpeech() }
+    }
+
+    func download() {
+        guard !fake else { return }
+        if case .failed = engine.state { engine.retry() } else if engine.state == .missing { engine.download() }
+        getSpeech()
+    }
+    func pause() { if !fake { engine.pause() } }
+
+    private func getSpeech() {
+        guard speechWork == nil, speech < 1 else { return }
+        speechProblem = nil
+        speechWork = Task {
+            do {
+                _ = try await AsrModels.download(version: .v2, progressHandler: { p in Task { @MainActor [weak self] in if let self, self.speech < 0.99 { self.speech = min(0.99, p.fractionCompleted) } } })
+                try await Parakeet.shared.load()
+                speech = 1
+            } catch { speechProblem = "Speech recognition didn't download. \(error.localizedDescription)" }
+            speechWork = nil
+        }
+    }
+
+    // MARK: Trying the mic
+
+    private func listen() {
+        (words, heard, voiceProblem) = ("", false, nil)
+        ears.onPartial = { [weak self] in if !$0.isEmpty { self?.words = $0 } }
+        ears.onUtterance = { [weak self] text, _ in self?.words = text; self?.heard = true }
+        ears.onError = { [weak self] in self?.voiceProblem = $0 }
+        ears.start()
+    }
+    func listenAgain() { if !fake { ears.stop(); listen() } }
+
+    func finish(openDemo: Bool) {
+        guard !fake else { return }
+        ears.stop()
+        poll?.invalidate()
+        Self.finished = true
+        UserDefaults.standard.set(true, forKey: "listening")
+        onFinish(openDemo)
+    }
+}
