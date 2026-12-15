@@ -16,6 +16,10 @@ import SwiftUI
 
     func applicationDidFinishLaunching(_ n: Notification) {
         let args = CommandLine.arguments
+        if args.contains("--practice") {  // Before anything that touches the real Mac
+            Task { await Practice.run(args); exit(0) }
+            return
+        }
         let snapshots = args.firstIndex(of: "--snapshot").flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil }
         let isDemo = args.contains("--demo") || snapshots != nil
         if isDemo { Demo.forgetSettings() }

@@ -7,6 +7,16 @@ struct Shot {
     var jpeg: Data
     var thumb: [UInt8]  // 64x40 gray, for change detection
 
+    static func thumb(of image: CGImage) -> [UInt8] {
+        var thumb = [UInt8](repeating: 0, count: 64 * 40)
+        thumb.withUnsafeMutableBytes { buf in
+            let ctx = CGContext(data: buf.baseAddress, width: 64, height: 40, bitsPerComponent: 8, bytesPerRow: 64,
+                                space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)
+            ctx?.draw(image, in: CGRect(x: 0, y: 0, width: 64, height: 40))
+        }
+        return thumb
+    }
+
     func differs(from other: Shot) -> Bool {
         zip(thumb, other.thumb).contains { abs(Int($0) - Int($1)) > 10 }
     }
@@ -67,12 +77,6 @@ final class Screen {
         CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: 0.75] as CFDictionary)
         guard CGImageDestinationFinalize(dest) else { throw ModelError("JPEG encode failed") }
 
-        var thumb = [UInt8](repeating: 0, count: 64 * 40)
-        thumb.withUnsafeMutableBytes { buf in
-            let ctx = CGContext(data: buf.baseAddress, width: 64, height: 40, bitsPerComponent: 8, bytesPerRow: 64,
-                                space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)
-            ctx?.draw(image, in: CGRect(x: 0, y: 0, width: 64, height: 40))
-        }
-        return Shot(jpeg: data as Data, thumb: thumb)
+        return Shot(jpeg: data as Data, thumb: Shot.thumb(of: image))
     }
 }

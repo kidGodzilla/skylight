@@ -51,15 +51,17 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
 
     /// Fake data only: no model, mic, monitors or saved settings.
     let demo: Bool
+    private let practice: Bool  // A pretend Mac: no mic, monitors or permissions
+    private let world: World
     var demoLevel: Float = 0
     /// Voice level, 0 to 1.
     var level: Float { demo ? demoLevel : ears.level }
 
-    private let screen = Screen(), ears = Ears(), mouth = Mouth()
+    private let ears = Ears(), mouth = Mouth()
     private var work: Task<Void, Never>?
     private var task = ""
     private var latest = ""  // The newest thing the user said, for display
-    private var history: [String] = []
+    private(set) var history: [String] = []
     private var turns: [Turn] = []  // Earlier requests, in memory only
     private var before: Shot?
     private var windows: [String] = []
@@ -86,15 +88,20 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
     private var lastEscape = Date.distantPast
     private let maxSteps = 25
 
-    init(demo: Bool = false) {
+    /// A question is on screen.
+    var waiting: Bool { asking && !replied }
+
+    init(demo: Bool = false, world: World? = nil) {
         self.demo = demo
-        let store = demo ? UserDefaults(suiteName: "local.skylite.demo") : nil
+        practice = world != nil
+        self.world = world ?? Mac()
+        let store = demo || world != nil ? UserDefaults(suiteName: "local.skylite.demo") : nil
         _width = AppStorage(wrappedValue: 1024, "width", store: store)
         _effort = AppStorage(wrappedValue: "auto", "effort", store: store)
         _settle = AppStorage(wrappedValue: 250, "settle", store: store)
         _speak = AppStorage(wrappedValue: false, "speak", store: store)
         _dryRun = AppStorage(wrappedValue: false, "dryRun", store: store)
-        guard !demo else { return }
+        guard !demo, !practice else { return }
         ears.onPartial = { [weak self] in
             guard self?.typing == false else { return }
             self?.input = $0
@@ -173,6 +180,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
     }
 
     private func permitted() -> Bool {
+        if practice { return true }
         if !CGPreflightScreenCaptureAccess() {
             CGRequestScreenCaptureAccess()
             status = "Allow Screen Recording, then reopen Skylite"
@@ -190,7 +198,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
 
     private func start(_ text: String) {
         mouth.stop()
-        task = pinned(text, to: Windows.name())
+        task = pinned(text, to: world.name())
         (steps, history, before, resumedAt) = ([], [], nil, 0)
         (first, doubts, checking, upNext) = (nil, 0, false, nil)
         (takenOver, clicks, keys) = (false, 0, 0)
@@ -227,11 +235,11 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
     }
 
     private func loop() async throws -> Ending {
-        try await screen.prepare()
+        try await world.prepare()
         for n in 1...maxSteps {
             if takenOver { try await waitForUser() }
             if let full = restated {
-                task = pinned(full, to: Windows.name())
+                task = pinned(full, to: world.name())
                 (restated, history, before, rethink) = (nil, [], nil, true)
             }
             for c in corrections { history.append("User corrected you: “\(c)”") }
@@ -255,14 +263,14 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         var t = Date()
         func lap() -> Double { defer { t = Date() }; return Date().timeIntervalSince(t) }
 
-        let shot = try await screen.capture(width: width)
-        let now = Windows.names()
+        let shot = try await world.capture(width: width)
+        let now = world.names(at: nil)
         if let before, !history.isEmpty, history.last?.contains("Checked the screen:") != true {
             let change = Windows.change(from: windows, to: now)
             history[history.count - 1] += shot.differs(from: before) || !change.isEmpty ? " (screen changed\(change))" : " (no visible change)"
         }
         windows = now
-        let minimized = await Desk.items().filter(\.minimized).map(\.name)
+        let minimized = await world.minimized()
         let previous = before ?? first ?? shot
         before = shot
         if first == nil { first = shot }
@@ -325,9 +333,9 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         if a.action != .wait { acted = true }
         phase = .acting  // Set before the click, so the island can get out of its way.
         t = Date()
-        let place = (try? Hands.point(a)).map { " in \(Windows.name(at: $0))" } ?? ""
+        let place = (try? Hands.point(a)).map { " in \(world.name(at: $0))" } ?? ""
         history.append("\(n). \(a.summary)\(place)")
-        do { try await Hands.perform(a) } catch {
+        do { try await world.perform(a) } catch {
             history[history.count - 1] += Task.isCancelled ? " (interrupted)" : " (failed: \(error.localizedDescription))"
             try Task.checkCancellation()
             guard error is ModelError else { throw error }
