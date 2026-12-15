@@ -58,12 +58,15 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
     private let screen = Screen(), ears = Ears(), mouth = Mouth()
     private var work: Task<Void, Never>?
     private var task = ""
+    private var latest = ""  // The newest thing the user said, for display
     private var history: [String] = []
     private var turns: [Turn] = []  // Earlier requests, in memory only
     private var before: Shot?
     private var windows: [String] = []
     private var current: Task<Ending?, Error>?
     private var first: Shot?   // The screen when the task began
+    private var checking = false            // Acting is over, only the last look is left
+    private var upNext: String?             // Said during that look: a new request
     private var doubts = 0     // Times "done" turned out not to be
     private var asking = false, replied = false
     private var corrections: [String] = []  // Said mid-task, waiting to be picked up
@@ -92,7 +95,10 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         _speak = AppStorage(wrappedValue: false, "speak", store: store)
         _dryRun = AppStorage(wrappedValue: false, "dryRun", store: store)
         guard !demo else { return }
-        ears.onPartial = { [weak self] in self?.input = $0 }
+        ears.onPartial = { [weak self] in
+            self?.input = $0
+            if !$0.isEmpty, self?.running == false { self?.clearNotes() }  // The last answer makes way.
+        }
         ears.onUtterance = { [weak self] in self?.hear($0, whole: $1) }
         ears.canExtend = { [weak self] in self?.canExtend ?? false }
         ears.onStatus = { [weak self] in
@@ -117,7 +123,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         if let whole, canExtend, !isStop(text) {
             input = ""
             restated = whole
-            status = whole
+            (latest, status) = (text, text)
             current?.cancel()
             return
         }
@@ -140,10 +146,15 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         if running {
             if asking {
                 history.append("User answered: “\(text)”")
+                latest = text
                 replied = true
+            } else if checking {  // The old request is over, so this is the next one.
+                upNext = text
+                (latest, status) = (text, text)
+                work?.cancel()
             } else {  // A correction drops whatever was about to happen.
                 corrections.append(text)
-                status = text
+                (latest, status) = (text, text)
                 current?.cancel()
             }
             return
@@ -153,6 +164,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
     }
 
     func stop(_ why: String) {
+        upNext = nil
         mouth.stop()
         guard running else { return }
         work?.cancel()
@@ -179,11 +191,11 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         mouth.stop()
         task = pinned(text, to: Windows.name())
         (steps, history, before, resumedAt) = ([], [], nil, 0)
-        (first, doubts) = (nil, 0)
+        (first, doubts, checking, upNext) = (nil, 0, false, nil)
         (takenOver, clicks, keys) = (false, 0, 0)
         (corrections, restated, acted, rethink, asking) = ([], nil, false, true, false)
         running = true
-        status = text
+        (latest, status) = (text, text)
         (phase, aim, caption) = (.thinking, nil, "")
         clearNotes()
         travel = 0
@@ -198,8 +210,10 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
             aim = nil
             running = false
             removeNotes { $0.lasting }
-            turns.append(Turn(request: task, steps: history, outcome: final.map { ($0.finished ? "" : "Not finished. ") + $0.text } ?? status))
+            turns.append(Turn(request: task, steps: history, outcome: final.map { ($0.finished ? "" : "Not finished. ") + $0.text }
+                              ?? (upNext == nil ? status : "Looked finished, but the user moved on before it was checked.")))
             if turns.count > 20 { turns.removeFirst() }
+            if let next = upNext { return start(next) }
             guard let final else {
                 if phase != .error { phase = .idle }
                 return
@@ -258,17 +272,19 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         while ears.hearing { try await Task.sleep(for: .milliseconds(50)) }  // Never act or reply over someone talking.
         rethink = false
         let a = reply.action
-        status = task
+        status = latest
         caption = a.caption
         var step = Step(id: n, action: a, capture: capture, firstToken: reply.firstToken,
                         generate: reply.total - reply.firstToken)
         // It is often too sure of itself, so "done" has to survive a second look at the screen.
         if a.action == .done || (a.saysFinished && !history.isEmpty) {
             status = "Checking it worked…"
+            checking = true
+            defer { checking = false }
             let v = try await Model(effort: "low").check(task: task, earlier: turns, steps: history, claim: a.say ?? "Nothing is left to do.",
                                                          start: (first ?? shot).jpeg, before: previous.jpeg, now: shot.jpeg)
             while ears.hearing { try await Task.sleep(for: .milliseconds(50)) }
-            status = task
+            status = latest
             if a.action == .done { steps.append(step) }
             switch v.status {
             case .done: return Ending(text: a.action == .done ? a.say ?? v.say : v.say, finished: true)
@@ -278,6 +294,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
                 if doubts > 2 { return Ending(text: "I couldn't finish this. Still missing: \(v.missing)", finished: false) }
                 history.append("\(n). Checked the screen: probably not done. \(v.evidence) Still missing: \(v.missing)")
                 rethink = true
+                checking = false
                 if v.committed {  // Trying again could send or buy it twice.
                     try await ask("\(v.say) Try again?")
                     return nil
@@ -335,7 +352,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         if speak { mouth.speak(question) }
         while !replied { try await Task.sleep(for: .milliseconds(100)) }
         rethink = true
-        status = task
+        status = latest
         phase = .thinking
     }
 

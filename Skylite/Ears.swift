@@ -72,13 +72,13 @@ import FluidAudio
                 hearing = true
                 if !canExtend() { sent = [] }
                 (pausedAt, pauseText) = (-1, "")
-                (began, grew, words) = (Date(), Date(), "")
+                (began, grew, words, lastPartial) = (Date(), Date(), "", Date())  // A split second of sound makes it guess
             }
             var finished = false
             if now.quiet < 0.4 {  // Still talking, or a noisy room: show words as they come.
                 guard Date().timeIntervalSince(lastPartial) > 0.6 else { continue }
                 lastPartial = Date()
-                let text = try await Parakeet.shared.transcribe(sent + recorder.audio)
+                let text = try await Parakeet.shared.transcribe(recorder.audio)
                 guard recorder.state.speaking else { continue }
                 let heard = text.lowercased().filter(\.isLetter)
                 if heard != words { (words, grew) = (heard, Date()) }
@@ -92,7 +92,7 @@ import FluidAudio
                 guard finished else { continue }
                 (pausedAt, pauseText) = (recorder.state.lastVoice, text)
             } else if pausedAt != now.lastVoice {  // One transcription per pause.
-                pauseText = try await Parakeet.shared.transcribe(sent + recorder.audio)
+                pauseText = try await Parakeet.shared.transcribe(recorder.audio)
                 pausedAt = now.lastVoice
                 if !pauseText.isEmpty { onPartial(pauseText) }
             }
@@ -101,10 +101,10 @@ import FluidAudio
             guard finished || (after.lastVoice == pausedAt && after.quiet >= pause) else { continue }
 
             let new = recorder.take()
-            let text = sent.isEmpty ? pauseText : try await Parakeet.shared.transcribe(new)
+            if Self.isNoise(pauseText) { hearing = false; onPartial(""); continue }
+            let whole = sent.isEmpty ? nil : try await Parakeet.shared.transcribe(sent + new)
             hearing = false
-            if Self.isNoise(text) { onPartial(""); continue }
-            onUtterance(text, sent.isEmpty ? nil : pauseText)
+            onUtterance(pauseText, whole)
             sent = sent.count + new.count < 16_000 * 30 ? sent + new : []
         }
     }

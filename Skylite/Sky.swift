@@ -169,6 +169,7 @@ final class Host<V: View>: NSHostingView<V> {
             resultTurn += 1
             if result { expire(turn: resultTurn, after: agent.phase == .done ? Note(agent.status).readingTime : 8) }
         }
+        if !agent.input.isEmpty { result = false }  // New words replace the last outcome.
         listen()
         if agent.input.isEmpty { typed = false } else if focused { typed = true }
         if agent.typing != (focused || typed) { agent.typing = focused || typed }

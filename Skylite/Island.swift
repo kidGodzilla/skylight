@@ -137,7 +137,7 @@ struct Island: View {
 
                 if let line {
                     Text(line.text).font(line.font).foregroundStyle(line.ink)
-                        .lineLimit(scene == .error ? 5 : 3).truncationMode(scene == .listening ? .head : .tail)
+                        .lineLimit(scene == .error ? 5 : 3).truncationMode(scene == .listening || !agent.input.isEmpty ? .head : .tail)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 18).padding(.top, 4).padding(.bottom, 15)
@@ -155,6 +155,12 @@ struct Island: View {
 
     /// One line under the notch saying what is going on.
     private var line: (text: String, font: Font, ink: Color)? {
+        // Words being spoken now come first, whatever else is going on.
+        if agent.running, !controls, scene != .asking, scene != .approval, !agent.input.isEmpty { return (agent.input, .voice, .white) }
+        return sceneLine
+    }
+
+    private var sceneLine: (text: String, font: Font, ink: Color)? {
         switch scene {
         case .listening where !controls:
             agent.input.isEmpty ? ("Say a task", .voice, dim) : (agent.input, .voice, .white)
