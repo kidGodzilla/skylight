@@ -24,7 +24,7 @@ struct Step: Identifiable {
     }
 
     @AppStorage("width") var width = 1024
-    @AppStorage("effort") var effort = "off"
+    @AppStorage("effort") var effort = "auto"
     @AppStorage("settle") var settle = 250
     @AppStorage("speak") var speak = false
     @AppStorage("dryRun") var dryRun = false
@@ -36,10 +36,13 @@ struct Step: Identifiable {
     private var approval: CheckedContinuation<Bool, Never>?
     private var task = ""
     private var history: [String] = []
+    private var turns: [Turn] = []  // Earlier requests, in memory only
     private var before: Shot?
     private var windows: [String] = []
     private var current: Task<String?, Error>?
-    private var replied = false
+    private var asking = false, replied = false
+    private var corrections: [String] = []  // Said mid-task, waiting to be picked up
+    private var rethink = true              // Think before the next step
 
     private var takenOver = false
     private var lastUserInput = Date.distantPast
@@ -71,10 +74,18 @@ struct Step: Identifiable {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         input = ""
         guard !text.isEmpty else { return }
-        if text.lowercased().trimmingCharacters(in: .punctuationCharacters) == "stop" { return stop("Stopped") }
-        if running {  // Change direction mid-task.
-            task += "\nUpdate from user: \(text)"
-            replied = true
+        let word = text.lowercased().trimmingCharacters(in: .punctuationCharacters)
+        if ["stop", "stop it", "cancel", "never mind", "nevermind"].contains(word) { return stop("Stopped by the user") }
+        if running {
+            if asking {
+                history.append("User answered: “\(text)”")
+                replied = true
+            } else {  // A correction drops whatever was about to happen.
+                corrections.append(text)
+                status = text
+                current?.cancel()
+                answer(false)
+            }
             return
         }
         guard permitted() else { return }
@@ -115,6 +126,7 @@ struct Step: Identifiable {
         task = pinned(text, to: Windows.name())
         (steps, history, before, resumedAt) = ([], [], nil, 0)
         (takenOver, clicks, keys) = (false, 0, 0)
+        (corrections, rethink, asking) = ([], true, false)
         running = true
         status = text
         travel = 0
@@ -128,6 +140,8 @@ struct Step: Identifiable {
             }
             ring.hide()
             running = false
+            turns.append(Turn(request: task, steps: history, outcome: final.isEmpty ? status : final))
+            if turns.count > 20 { turns.removeFirst() }
             guard !final.isEmpty else { return }
             status = final
             if speak { mouth.speak(final) }
@@ -138,14 +152,16 @@ struct Step: Identifiable {
         try await screen.prepare()
         for n in 1...maxSteps {
             if takenOver { try await waitForUser() }
+            for c in corrections { history.append("User corrected you: “\(c)”") }
+            if !corrections.isEmpty { (corrections, rethink, resumedAt) = ([], true, steps.count) }
             let t = Task { try await step(n) }
             current = t
             do {
                 let final = try await withTaskCancellationHandler { try await t.value } onCancel: { t.cancel() }
-                if let final { return final }
+                if let final, corrections.isEmpty { return final }
             } catch {
                 try Task.checkCancellation()
-                guard takenOver else { throw error }
+                guard takenOver || !corrections.isEmpty else { throw error }
             }
         }
         return "I stopped after \(maxSteps) steps."
@@ -166,7 +182,10 @@ struct Step: Identifiable {
         before = shot
         let capture = lap()
 
-        let reply = try await Model(effort: effort).next(task: task, steps: history, window: now.first ?? "none", jpeg: shot.jpeg)
+        // Think at the start, after the user steps in, and when a step did nothing. Otherwise be quick.
+        let think = rethink || history.last?.hasSuffix("(no visible change)") == true
+        let reply = try await Model(effort: effort == "auto" ? (think ? "low" : "off") : effort).next(task: task, earlier: turns, steps: history, window: now.first ?? "none", jpeg: shot.jpeg)
+        rethink = false
         let a = reply.action
         status = task
         var step = Step(id: n, action: a, capture: capture, firstToken: reply.firstToken,
@@ -197,7 +216,7 @@ struct Step: Identifiable {
         let place = (try? Hands.point(a)).map { " in \(Windows.name(at: $0))" } ?? ""
         history.append("\(n). \(a.summary)\(place)")
         do { try await Hands.perform(a) } catch {
-            if Task.isCancelled { history[history.count - 1] += " (interrupted)" }
+            history[history.count - 1] += Task.isCancelled ? " (interrupted)" : " (failed: \(error.localizedDescription))"
             throw error
         }
         step.act = lap()
@@ -215,9 +234,12 @@ struct Step: Identifiable {
     private func ask(_ question: String) async throws {
         replied = false
         status = question
-        history.append("Asked the user: \(question) Any answer is in the task updates.")
+        history.append("Asked the user: \(question)")
+        asking = true
+        defer { asking = false }
         if speak { mouth.speak(question) }
         while !replied { try await Task.sleep(for: .milliseconds(100)) }
+        rethink = true
         status = task
     }
 
@@ -240,7 +262,7 @@ struct Step: Identifiable {
         while userIsBusy { try await Task.sleep(for: .milliseconds(100)) }
         // Counts only: what was typed is never recorded.
         history.append("User took over: \(clicks) clicks, \(keys) keys pressed")
-        (takenOver, clicks, keys, travel, resumedAt) = (false, 0, 0, 0, steps.count)
+        (takenOver, clicks, keys, travel, resumedAt, rethink) = (false, 0, 0, 0, steps.count, true)
         status = "Checking what changed…"
     }
 

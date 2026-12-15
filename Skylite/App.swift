@@ -81,7 +81,7 @@ struct ContentView: View {
 
             HStack {
                 Picker("Width", selection: agent.$width) { ForEach([768, 1024, 1512], id: \.self) { Text(String($0)) } }
-                Picker("Thinking", selection: agent.$effort) { ForEach(["off", "low", "high"], id: \.self) { Text($0) } }
+                Picker("Thinking", selection: agent.$effort) { ForEach(["auto", "off", "low", "high"], id: \.self) { Text($0) } }
                 Picker("Settle", selection: agent.$settle) { ForEach([0, 100, 250, 500, 1000], id: \.self) { Text(String($0)) } }
             }
             HStack {
