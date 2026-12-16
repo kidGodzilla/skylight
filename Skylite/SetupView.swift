@@ -298,7 +298,8 @@ struct SetupPage: View {
             Page(word: "Allowed", title: "Skylight can click and type", main: go, power: 1, reach: 1)
         case .waiting, .denied:
             Page(word: "Waiting", tone: .gold, title: "Switch on Skylight",
-                 text: "In System Settings, switch on Skylight under Accessibility. This window notices by itself.",
+                 text: Setup.split ? "In System Settings, Privacy & Security, open System & App Protection Override and add Skylight. Allow all apps, or only the ones it should control. This window notices by itself."
+                    : "In System Settings, switch on Skylight under Accessibility. This window notices by itself.",
                  main: settings, power: 0.5, reach: 0.55)
         case .needed:
             Page(word: "Control", title: "Let it click and type",

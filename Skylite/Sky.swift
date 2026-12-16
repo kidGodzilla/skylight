@@ -161,10 +161,15 @@ final class Choice: NSMenuItem {
     private func menu() -> NSMenu {
         let m = NSMenu()
         func add(_ title: String, _ key: String = "", _ act: @escaping () -> Void) { m.addItem(Choice(title, key, act)) }
-        add(agent.listening ? "Turn Microphone Off" : "Turn Microphone On") { [weak self] in self?.agent.listening.toggle() }
+        let awake = agent.listening && !agent.asleep
+        let listen = Choice(awake ? "Stop Listening" : "Start Listening", "s") { [weak self] in self?.agent.toggleListening() }
+        listen.keyEquivalentModifierMask = [.control, .option, .command]
+        m.addItem(listen)
+        if agent.listening { add("Turn Microphone Off") { [weak self] in self?.agent.listening = false } }
         if agent.running { add("Stop Task") { [weak self] in self?.agent.stop("Stopped") } }
         m.addItem(.separator())
         if agent.running || !agent.steps.isEmpty { add("Show Steps") { [weak self] in self?.reveal(.steps) } }
+        add("History and Memory") { [weak self] in self?.showMemory() }
         add("Open Demo Apps") { [weak self] in self?.agent.show(Note(Companion.open() ? Companion.hint : "The demo apps are missing. Install Skylight again.")) }
         add("Settings") { [weak self] in self?.reveal(.settings) }
         add("Open at Login") {
@@ -175,6 +180,20 @@ final class Choice: NSMenuItem {
         m.addItem(.separator())
         add("Quit Skylight", "q") { NSApp.terminate(nil) }
         return m
+    }
+
+    private var memoryWindow: NSWindow?
+    private func showMemory() {
+        if memoryWindow == nil {
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 620), styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
+            w.title = "Skylight History and Memory"
+            w.isReleasedWhenClosed = false
+            w.contentView = NSHostingView(rootView: MemoryView(memory: agent.memory))
+            w.center()
+            memoryWindow = w
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        memoryWindow?.makeKeyAndOrderFront(nil)
     }
 
     private func reveal(_ d: Drawer) { more = true; drawer = d }
@@ -223,7 +242,7 @@ final class Choice: NSMenuItem {
             }
         } else if result, agent.phase == .error { s = .error }
         else if result, agent.phase == .done { s = .done }
-        else if agent.listening { s = heard || !agent.input.isEmpty ? .listening : .standby }
+        else if agent.listening, !agent.asleep { s = heard || !agent.input.isEmpty ? .listening : .standby }
         else { s = expanded ? .ready : .closed }
         if s != scene { scene = s }
         if drawer == .steps, agent.steps.isEmpty, !agent.running { drawer = nil }
@@ -244,7 +263,7 @@ final class Choice: NSMenuItem {
 
     /// While Listen is on, a slow poll of the voice level opens the light when someone speaks.
     private func listen() {
-        let on = agent.listening && !agent.running
+        let on = agent.listening && !agent.asleep && !agent.running
         if on, meter == nil {
             meter = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.hear() }

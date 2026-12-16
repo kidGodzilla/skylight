@@ -161,6 +161,7 @@ extension Sim {
     static func demo(front: String) async throws -> Sim {
         let sim = Sim(front: "Mail"), store = WKWebsiteDataStore.nonPersistent()  // Every run starts clean
         sim.apps = []
+        sim.tools.events = [.init(title: "Vet appointment", start: When.parse("2026-12-17 08:00")!.date, end: When.parse("2026-12-17 08:30")!.date)]  // Their real calendar, which the demo is not about
         for (i, (name, path)) in [("Glint", "shader"), ("Tally", "charts"), ("Needle", "music"), ("Daybook", "calendar"), ("Postbox", "mail")].enumerated() {
             let s = Site(name, path, CGRect(x: 50 + 60 * Double(i), y: 50 + 28 * Double(i), width: 1150, height: 780), store: store)
             sim.add(s)

@@ -34,7 +34,7 @@ enum Hands {
             if code != 0 { throw ModelError("no app called “\(a.text ?? "")” is installed on this Mac") }
         case .window: return try await Desk.perform(a.text ?? "", on: a.target)
         case .wait: try await Task.sleep(for: .milliseconds(500))
-        case .fill, .ask, .done: break  // The agent splits fill into a click, select all and typing
+        case .fill, .ask, .done, .use: break  // The agent splits fill into a click, select all and typing
         }
         return nil
     }

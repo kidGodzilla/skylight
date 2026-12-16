@@ -65,12 +65,15 @@ import AppKit
             print("ENGINE READY \(Engine.base) in \(String(format: "%.1f", Date().timeIntervalSince(start)))s with \(Engine.tool?.path ?? "")")
         }
         if only == ["hearing"] { return await hearing() }
+        if only == ["rules"] { return rules() }
+        if only == ["files"] { return await files(args.last ?? "") }
+        if only == ["wake"] { return await wake(args.last ?? "") }
         let rounds = Int(option("--repeat") ?? "") ?? 1, out = option("--out")
         let awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .latencyCritical], reason: "Practice")  // No App Nap
         defer { ProcessInfo.processInfo.endActivity(awake) }
         var passes = 0, total = 0, lies = 0, times: [Double] = [], all: [Double] = [], stepCount = 0
         let web = only?.contains { $0.hasPrefix("demo") } == true
-        for d in web ? Drill.demo : Drill.all where only == nil || only == ["demo"] || only!.contains(d.name) {
+        for d in web ? Drill.demo : Drill.all + Drill.tools where only == nil || only == ["demo"] || (only == ["tools"] && Drill.tools.contains { $0.name == d.name }) || only!.contains(d.name) {
             for round in 1...rounds {
                 let o = await play(d)
                 total += 1; passes += o.pass ? 1 : 0; lies += o.lied ? 1 : 0; times.append(o.seconds); all += o.steps; stepCount += o.steps.count
@@ -173,7 +176,7 @@ import AppKit
             return Outcome(pass: false, lied: false, seconds: 0, steps: [], said: error.localizedDescription, log: [], frames: [])
         }
         d.setup(sim)
-        let agent = Agent(world: sim)
+        let agent = Agent(world: sim, memory: sim.tools.memory)
         if let i = CommandLine.arguments.firstIndex(of: "--effort"), CommandLine.arguments.indices.contains(i + 1) { agent.effort = CommandLine.arguments[i + 1] }
         var answers = d.answers, said = "", log: [String] = [], steps: [Double] = [], finished = true
         if let i = d.interrupt { sim.afterAction = { if $0 == i.after { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { agent.hear(i.text) } } } }

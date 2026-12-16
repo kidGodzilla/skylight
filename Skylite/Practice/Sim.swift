@@ -48,6 +48,10 @@ struct El {
     var saved: [String: Any] = [:]
     var afterAction: ((Int) -> Void)?
     private(set) var actions = 0
+    let tools = SimTools()
+    var demo: Bool { visible.contains { $0 is Site } }
+    let now = When.parse("2026-12-15 17:40")!.date
+    func consequence(_ a: Action) -> (kind: Gate.Kind, question: String)? { tools.consequence(a) }
     private(set) var frames: [Data] = []
 
     let mail = Mail(), safari = Safari(), notes = NotesApp(), finder = Finder(), settings = SystemSettings(), xcode = Xcode()
@@ -56,6 +60,7 @@ struct El {
         apps = [mail, safari, notes, finder, settings, xcode]
         for a in apps { a.sim = self }
         settings.open = false
+        tools.sim = self
         raise(apps.first { $0.app == front }!)
     }
 
@@ -124,6 +129,7 @@ struct El {
             default: throw ModelError("text must be one of minimize, maximize, restore, close, front, fullscreen, exit fullscreen")
             }
         case .wait: try await Task.sleep(for: .milliseconds(500))
+        case .use: note = try tools.use(a, now: now)
         case .fill, .ask, .done: break  // The agent splits fill into a click, select all and typing
         }
         log.append(a.summary)

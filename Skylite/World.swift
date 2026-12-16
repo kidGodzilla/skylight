@@ -51,6 +51,10 @@ struct Loops {
     func controls() async -> [Control]
     /// Returns what macOS confirmed about a window, if anything.
     func perform(_ a: Action) async throws -> String?
+    /// What a tool step would do to others or for good.
+    func consequence(_ a: Action) -> (kind: Gate.Kind, question: String)?
+    var now: Date { get }
+    var demo: Bool { get }  // The demo apps are on screen
 }
 
 extension World {
@@ -58,11 +62,14 @@ extension World {
 }
 
 @MainActor final class Mac: World {
-    private let screen = Screen()
+    private let screen = Screen(), tools = Tools(memory: .shared)
+    var now: Date { Date() }
+    var demo: Bool { Windows.names().contains { $0 == "Skylight Demo" || $0.hasPrefix("Skylight Demo “") } }
+    func consequence(_ a: Action) -> (kind: Gate.Kind, question: String)? { tools.consequence(a) }
     func prepare() async throws { try await screen.prepare() }
     func capture(width: Int) async throws -> Shot { try await screen.capture(width: width) }
     func names(at p: CGPoint?) -> [String] { Windows.names(at: p) }
     func minimized() async -> [String] { await Desk.items().filter(\.minimized).map(\.name) }
     func controls() async -> [Control] { await Labels.front() }
-    func perform(_ a: Action) async throws -> String? { try await Hands.perform(a) }
+    func perform(_ a: Action) async throws -> String? { a.action == .use ? try await tools.use(a) : try await Hands.perform(a) }
 }

@@ -23,8 +23,18 @@ If you use [sushi](https://github.com/beamivalice/sushi), Skylight shares its mo
 ## Use
 
 - Talk. Or hover over the notch and type.
-- Right-click the notch for the mic, demo, settings and quit.
+- Say "stop listening" to send it to sleep and "Hey Skylight" to wake it. The mic stays on while it sleeps. ⌃⌥⌘S does both.
+- Say "turn off the microphone" for silence. Only the notch, its menu or ⌃⌥⌘S turns it back on.
+- Right-click the notch for the mic, history, demo, settings and quit.
 - Move the mouse to take over. Press Esc twice to stop.
+
+It uses your calendar, reminders, contacts, files and Shortcuts directly, and asks macOS for access the first time. Everything else it does by clicking.
+
+It always asks before paying. It asks before sending or deleting anything you didn't ask it to.
+
+Say "remember that…" to teach it something. What it remembers and did is kept in `~/Library/Application Support/Skylight/Memory.json` on your Mac. See or clear it under History and Memory.
+
+To run a task on a schedule, add **Ask Skylight** to an automation in Apple's Shortcuts app.
 
 ## Build
 
@@ -56,9 +66,10 @@ SIGN="Developer ID Application: Name (TEAM)" NOTARY=profile package/release.sh
 The agent can run on a simulated Mac, with no mic, permissions or real clicks:
 
 ```sh
-Skylight.app/Contents/MacOS/Skylight --practice            # 27 tasks
+Skylight.app/Contents/MacOS/Skylight --practice            # 44 tasks
 Skylight.app/Contents/MacOS/Skylight --practice hearing    # Is this speech for me?
 Skylight.app/Contents/MacOS/Skylight --practice demo       # Needs demo/serve.sh running
+Skylight.app/Contents/MacOS/Skylight --practice rules      # When it must ask, wake and sleep. Needs no model
 ```
 
 These need a sushi server running, or `--own-engine`. Latest: 26 of 27, 48 of 50, 6 of 6.

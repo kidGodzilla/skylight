@@ -41,7 +41,7 @@ import FluidAudio
 
     /// Something it can't work without is gone, such as a permission turned off later.
     static var needed: Bool {
-        !finished || !CGPreflightScreenCaptureAccess() || !AXIsProcessTrusted() || AVCaptureDevice.authorizationStatus(for: .audio) != .authorized
+        !finished || !CGPreflightScreenCaptureAccess() || !mayControl || AVCaptureDevice.authorizationStatus(for: .audio) != .authorized
             || Pack.best()?.downloaded != true || !AsrModels.modelsExist(at: AsrModels.defaultCacheDirectory(for: .v2), version: .v2)
     }
 
@@ -64,6 +64,11 @@ import FluidAudio
         (self.pack, self.packOnDisk, self.packStarted) = (pack, packOnDisk, packStarted)
         (self.words, self.heard, self.blocker, self.caution, self.needsMove) = (words, heard, blocker, caution, needsMove)
     }
+
+    /// macOS 27.3 split Accessibility in two. Controlling other apps now has its own place in System Settings.
+    static let split = ProcessInfo.processInfo.isOperatingSystemAtLeast(.init(majorVersion: 27, minorVersion: 3, patchVersion: 0)) || CommandLine.arguments.contains("--split")
+    static let controlName = split ? "System & App Protection Override" : "Accessibility"
+    static var mayControl: Bool { AXIsProcessTrusted() || (split && CGPreflightPostEventAccess()) }
 
     private var firstUnmet: Step {
         if screen != .granted { return .screen }
@@ -97,7 +102,7 @@ import FluidAudio
 
     private func look() {
         if CGPreflightScreenCaptureAccess() { if screen != .granted { screen = .granted } }
-        if AXIsProcessTrusted() { if control != .granted { control = .granted } }
+        if Self.mayControl { if control != .granted { control = .granted } }
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
         case .authorized: if microphone != .granted { microphone = .granted }
         case .denied, .restricted: if microphone != .denied { microphone = .denied }
@@ -146,7 +151,7 @@ import FluidAudio
     }
     func allowControl() {
         guard !fake else { return }
-        let ok = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+        let ok = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary) || Self.mayControl
         control = ok ? .granted : .waiting
     }
     func allowMicrophone() {
@@ -156,7 +161,7 @@ import FluidAudio
     }
     func openSettings() {
         guard !fake else { return }
-        let pane = [Step.screen: "Privacy_ScreenCapture", .control: "Privacy_Accessibility", .microphone: "Privacy_Microphone"][step] ?? "Privacy"
+        let pane = [Step.screen: "Privacy_ScreenCapture", .control: Self.split ? "Privacy" : "Privacy_Accessibility", .microphone: "Privacy_Microphone"][step] ?? "Privacy"
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)")!)
     }
 

@@ -16,6 +16,10 @@ import FluidAudio
     private(set) var hearing = false
     /// How loud the voice is right now, 0 to 1.
     var level: Float { recorder?.level ?? 0 }
+    /// Waiting to be called by name: nothing is shown, and older sound is dropped.
+    var asleep = false
+    var onCalled: () -> Void = {}
+
     /// Ignores sound without ending the session.
     var muted = false { didSet { recorder?.muted = muted } }
 
@@ -59,6 +63,7 @@ import FluidAudio
         recorder.muted = muted
         var sent: [Float] = []  // The last utterance, in case it continues
         var pausedAt = -1, pauseText = "", lastPartial = Date.distantPast
+        var calls = 0  // Looks in a row that held the name
         var began = Date(), grew = Date(), words = ""  // When the transcript last changed
 
         while !Task.isCancelled {
@@ -71,12 +76,12 @@ import FluidAudio
             if !hearing {
                 hearing = true
                 if !canExtend() { sent = [] }
-                (pausedAt, pauseText) = (-1, "")
+                (pausedAt, pauseText, calls) = (-1, "", 0)
                 (began, grew, words, lastPartial) = (Date(), Date(), "", Date())  // A split second of sound makes it guess
             }
             var finished = false
             if now.quiet < 0.4 {  // Still talking, or a noisy room: show words as they come.
-                guard Date().timeIntervalSince(lastPartial) > 0.6 else { continue }
+                guard Date().timeIntervalSince(lastPartial) > (asleep ? 1 : 0.6) else { continue }
                 lastPartial = Date()
                 let text = try await Parakeet.shared.transcribe(recorder.audio)
                 guard recorder.state.speaking else { continue }
@@ -86,7 +91,12 @@ import FluidAudio
                     if Date().timeIntervalSince(began) > 4 { _ = recorder.take() }
                     continue
                 }
-                onPartial(text)
+                if asleep {
+                    // Half a word can sound like the name (“Hey, Skylar”), so it has to still be there on the next look.
+                    calls = Wake.request(in: text) == nil ? 0 : calls + 1
+                    if calls > 1 { asleep = false; calls = 0; onCalled() } else if calls == 0 { recorder.trim(to: 4) }  // Long enough to hold the whole phrase
+                }
+                if !asleep { onPartial(text) }
                 // Loudness can't tell a fan or music from a voice, but words that stop coming can.
                 finished = Date().timeIntervalSince(grew) > 1.4
                 guard finished else { continue }
@@ -94,7 +104,7 @@ import FluidAudio
             } else if pausedAt != now.lastVoice {  // One transcription per pause.
                 pauseText = try await Parakeet.shared.transcribe(recorder.audio)
                 pausedAt = now.lastVoice
-                if !pauseText.isEmpty { onPartial(pauseText) }
+                if !pauseText.isEmpty, !asleep { onPartial(pauseText) }
             }
             // They may have gone on while that ran.
             let after = recorder.state
@@ -196,6 +206,9 @@ final class Recorder: @unchecked Sendable {
 
     /// Hands over the utterance and starts afresh.
     func take() -> [Float] { lock.withLock { defer { reset() }; return samples } }
+
+    /// Keeps only the newest sound.
+    func trim(to seconds: Int) { lock.withLock { if samples.count > seconds * 16_000 { samples.removeFirst(samples.count - seconds * 16_000) } } }
 
     private func reset() { (samples, talking, voiceRun, meter) = ([], false, 0, 0) }
 

@@ -4,5 +4,11 @@
   <key>LSUIElement</key><true/>
   <key>NSMicrophoneUsageDescription</key><string>Skylight listens for tasks.</string>
   <key>NSSpeechRecognitionUsageDescription</key><string>Skylight turns speech into tasks, on this Mac.</string>
+  <key>NSCalendarsFullAccessUsageDescription</key><string>Skylight looks up, adds and moves events when you ask.</string>
+  <key>NSRemindersFullAccessUsageDescription</key><string>Skylight looks up, adds and ticks off reminders when you ask.</string>
+  <key>NSContactsUsageDescription</key><string>Skylight looks up people when you ask.</string>
+  <key>NSDesktopFolderUsageDescription</key><string>Skylight finds and reads files when you ask.</string>
+  <key>NSDocumentsFolderUsageDescription</key><string>Skylight finds and reads files when you ask.</string>
+  <key>NSDownloadsFolderUsageDescription</key><string>Skylight finds and reads files when you ask.</string>
   <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 </dict></plist>

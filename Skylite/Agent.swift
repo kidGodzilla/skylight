@@ -27,10 +27,19 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
     @Published var running = false
     @Published var listening = false {
         didSet {
-            guard !demo else { return }
+            guard !demo, !practice else { return }
             UserDefaults.standard.set(listening, forKey: "listening")
             listening ? ears.start() : ears.stop()
-            if !listening { earsLoading = false; if !typing { input = "" } }
+            if !listening { asleep = false; earsLoading = false; if !typing { input = "" } }
+        }
+    }
+    /// The microphone is on but only waits for “Hey Skylight”.
+    @Published private(set) var asleep = false {
+        didSet {
+            guard !demo, asleep != oldValue else { return }
+            ears.asleep = asleep
+            if !practice { UserDefaults.standard.set(asleep, forKey: "asleep") }
+            if asleep { overheard = []; if !typing { input = "" } }
         }
     }
     @Published var phase = Phase.idle
@@ -58,6 +67,9 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
     let demo: Bool
     private let practice: Bool  // A pretend Mac: no mic, monitors or permissions
     private let world: World
+    let memory: Memory
+    /// The one the Shortcuts app talks to.
+    private(set) static weak var main: Agent?
     var demoLevel: Float = 0
     /// Voice level, 0 to 1.
     var level: Float { demo ? demoLevel : ears.level }
@@ -87,6 +99,11 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
     private var judge: Task<Void, Never>?
     private var overheard: [(text: String, at: Date)] = []  // In memory only, and forgotten after two minutes
     private var spoken = false               // The task came by voice
+    private var called = Date.distantPast    // When it was called by name, so the next words are surely for it
+    private var said: [String] = []          // The user's own words for this task, oldest first
+    private var answer = ""                  // Their last answer
+    private var approved: Set<Gate.Kind> = [], refused: Set<Gate.Kind> = [], unclear = 0
+    private var unattended = false           // Started by a shortcut, perhaps with nobody there
     private var rethink = true              // Think before the next step
 
     private var takenOver = false
@@ -103,10 +120,11 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
     /// A question is on screen.
     var waiting: Bool { asking && !replied }
 
-    init(demo: Bool = false, world: World? = nil) {
+    init(demo: Bool = false, world: World? = nil, memory: Memory? = nil) {
         self.demo = demo
         practice = world != nil
         self.world = world ?? Mac()
+        self.memory = memory ?? (demo || world != nil ? Memory(file: nil) : .shared)
         let store = demo || world != nil ? UserDefaults(suiteName: "local.skylite.demo") : nil
         _width = AppStorage(wrappedValue: 1024, "width", store: store)
         _effort = AppStorage(wrappedValue: "auto", "effort", store: store)
@@ -116,17 +134,21 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         guard !demo, !practice else { return }
         ears.onPartial = { [weak self] in
             guard self?.typing == false else { return }
-            self?.input = $0
+            self?.input = Wake.request(in: $0) ?? $0
             if !$0.isEmpty, self?.running == false, self?.aside == false { self?.clearNotes() }  // The last answer makes way.
         }
         ears.onUtterance = { [weak self] in if self?.typing == false { self?.hear($0, whole: $1) } }
+        ears.onCalled = { [weak self] in self?.called = Date(); self?.asleep = false }
         ears.canExtend = { [weak self] in self?.canExtend ?? false }
         ears.onStatus = { [weak self] in
             self?.earsLoading = $0 != "Listening"
             if self?.running == false { self?.status = $0 }
         }
         ears.onError = { [weak self] in self?.listening = false; self?.status = $0; self?.phase = .error }
-        if UserDefaults.standard.bool(forKey: "listening") { DispatchQueue.main.async { self.listening = true } }
+        if UserDefaults.standard.bool(forKey: "listening") {
+            let slept = UserDefaults.standard.bool(forKey: "asleep")
+            DispatchQueue.main.async { self.listening = true; self.asleep = slept }
+        }
         mouth.onPlaying = { [weak self] in self?.speaking = $0 }  // Don't transcribe ourselves.
         Engine.shared.$state.sink { [weak self] s in
             guard let self else { return }
@@ -134,6 +156,8 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
             if case .failed(let why) = s, !running { (status, phase) = (why, .error) }
         }.store(in: &bag)
         watchUser()
+        HotKey.install { [weak self] in self?.toggleListening() }
+        Self.main = self
     }
     private var bag: Set<AnyCancellable> = []
 
@@ -150,12 +174,57 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
 
     /// Never act or reply over someone talking to us.
     private func hush() async throws {
-        while (ears.hearing && !aside) || judging > 0 { try await Task.sleep(for: .milliseconds(50)) }
+        while (ears.hearing && !aside && !asleep) || judging > 0 { try await Task.sleep(for: .milliseconds(50)) }
     }
 
-    /// Speech may be meant for someone else, so it has to be judged first. Typing never is.
+    // MARK: Listening
+
+    /// Awake, or waiting for its name.
+    func sleep() {
+        guard listening, !asleep else { return }
+        asleep = true
+        show(Note(Wake.hint))
+    }
+    func wake() { if !listening { listening = true }; asleep = false }
+    func toggleListening() { listening && !asleep ? sleep() : wake() }
+
+    /// Understood without the model. The microphone can only be turned back on by hand.
+    private func heeds(_ text: String) -> Bool {
+        if Wake.sleeps(text) {
+            input = ""
+            if asleep { show(Note(Wake.hint)) } else if listening { sleep() } else { show(Note("The microphone is already off.")) }
+            return true
+        }
+        if Wake.micOff(text) {
+            input = ""
+            listening = false
+            show(Note("Microphone off. Press \(HotKey.label) or click the notch's mic to turn it on."))
+            return true
+        }
+        return false
+    }
+
+    /// Speech may be meant for someone else, so it has to be judged first. Typing never is, nor anything said after its name.
     func hear(_ text: String, whole: String? = nil) {
+        let request = Wake.request(in: text), justCalled = Date().timeIntervalSince(called) < 8
+        if asleep {
+            if request == nil { return isStop(text) && running ? submit(text) : () }
+            asleep = false
+        }
+        if heeds(text) { return }
+        if let request, justCalled || Wake.opens(text) {
+            if request.isEmpty { called = Date(); input = ""; return }
+            called = .distantPast
+            if heeds(request) { return }
+            overheard = []
+            return take(request, whole: nil)
+        }
         if isStop(text) { return submit(text) }
+        if justCalled, request == nil {
+            called = .distantPast
+            overheard = []
+            return take(text, whole: nil)
+        }
         let late = checking, earlier = judge
         judging += 1
         if !asking, phase == .thinking { current?.cancel() }  // Frees the model to judge this at once.
@@ -204,11 +273,14 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         input = ""
         guard !text.isEmpty, !demo else { return }
         if isStop(text) { return stop("Stopped by the user") }
+        if heeds(text) { return }
         spoken = false
         if running {
             if asking {
                 history.append("User answered: “\(text)”")
                 latest = text
+                answer = text
+                said.append(text)
                 replied = true
             } else if checking {  // The old request is over, so this is the next one.
                 upNext = text
@@ -216,6 +288,8 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
                 work?.cancel()
             } else {  // A correction drops whatever was about to happen.
                 corrections.append(text)
+                said.append(text)
+                (approved, refused) = ([], [])
                 (latest, status) = (text, text)
                 current?.cancel()
             }
@@ -223,6 +297,17 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         }
         guard permitted() else { return }
         start(text)
+    }
+
+    /// From the Shortcuts app. Nobody may be watching, so anything that can't be taken back waits for a yes.
+    func begin(unattended text: String) throws {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { throw ModelError("The task is empty.") }
+        guard !running else { throw ModelError("Skylight is busy with another task.") }
+        if (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool == true { throw ModelError("The Mac is locked, so Skylight can't see the screen.") }
+        guard permitted() else { throw ModelError(status) }
+        start(text)
+        unattended = true
     }
 
     func stop(_ why: String) {
@@ -242,8 +327,8 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
             return false
         }
         let prompt = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-        if !dryRun, !AXIsProcessTrustedWithOptions(prompt) {
-            status = "Allow Accessibility, then try again"
+        if !dryRun, !Setup.mayControl, !AXIsProcessTrustedWithOptions(prompt) {
+            status = "Allow \(Setup.controlName) in System Settings, then try again"
             phase = .error
             return false
         }
@@ -252,6 +337,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
 
     private func start(_ text: String) {
         mouth.stop()
+        (said, answer, approved, refused, unclear, unattended) = ([text], "", [], [], 0, false)
         task = pinned(text, to: world.name())
         (steps, history, before, resumedAt) = ([], [], nil, 0)
         (first, doubts, checking, upNext) = (nil, 0, false, nil)
@@ -278,6 +364,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
             turns.append(Turn(request: task, steps: history, outcome: final.map { ($0.finished ? "" : "Not finished. ") + $0.text }
                               ?? (upNext == nil ? status : "Looked finished, but the user moved on before it was checked.")))
             if turns.count > 20 { turns.removeFirst() }
+            memory.note(Memory.Record(at: Date(), request: said.first ?? task, steps: steps.filter { ![.done, .wait, .ask].contains($0.action.action) }.map(\.action.record), outcome: final?.text ?? status, finished: final?.finished ?? false))
             if let next = upNext { return start(next) }
             guard let final else {
                 if phase != .error { phase = .idle }
@@ -303,6 +390,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
             if let full = restated {
                 task = pinned(full, to: world.name())
                 (restated, history, before, rethink, noted) = (nil, [], nil, true, 0)
+                said = [full]
             }
             for c in corrections {  // What they said last is the task now. The old request only explains it.
                 history.append("User corrected you: “\(c)”")
@@ -340,7 +428,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         let shot = try await world.capture(width: width)
         let now = world.names(at: nil)
         let controls = await world.controls()
-        if let before, history.count > noted, history.last?.contains("Checked the screen:") != true, history.last?.hasPrefix("You are repeating") != true {
+        if let before, history.count > noted, steps.last?.action.action != .use, history.last?.contains("Checked the screen:") != true, history.last?.hasPrefix("You are repeating") != true {
             let change = Windows.change(from: windows, to: now) + (windows.first == now.first ? Control.change(from: seen, to: controls) : "")
             history[history.count - 1] += shot.differs(from: before) || !change.isEmpty ? " (screen changed\(change))" : Self.quiet(steps.last) ?? (history.last?.contains("confirmed by macOS: it") == true ? "" : " (no visible change)")
         }
@@ -361,12 +449,12 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
 
         // Think at the start, after the user steps in, and when a step did nothing. Otherwise be quick.
         let think = rethink || history.last?.hasSuffix("(no visible change)") == true
-        let reply = try await Model(effort: effort == "auto" ? (think ? "low" : "off") : effort).next(task: task, earlier: turns, steps: history, window: now.first ?? "none", windows: now, minimized: minimized, controls: controls, jpeg: shot.jpeg)
+        let reply = try await Model(effort: effort == "auto" ? (think ? "low" : "off") : effort, facts: memory.facts, now: world.now, tools: !world.demo).next(task: task, earlier: turns, steps: history, window: now.first ?? "none", windows: now, minimized: minimized, controls: controls, jpeg: shot.jpeg)
         try await hush()  // Never act or reply over someone talking.
         rethink = false
         var a = reply.action
         var needsClick = a.action == .fill
-        if let id = a.id, ![.window, .open_app, .key].contains(a.action), controls.indices.contains(id - 1) {
+        if let id = a.id, ![.window, .open_app, .key, .use].contains(a.action), controls.indices.contains(id - 1) {
             let f = controls[id - 1].frame, s = CGDisplayBounds(CGMainDisplayID())
             a.x = Int(((f.midX - s.minX) / s.width * 1000).rounded()); a.y = Int(((f.midY - s.minY) / s.height * 1000).rounded())
             if !controls[id - 1].label.isEmpty { a.target = String(controls[id - 1].label.prefix(80)) }
@@ -417,13 +505,37 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
                 history.append("\(n). \(blank)")
                 return nil
             }
+            answer = ""
             try await ask(a.say ?? "What should I do next?")
+            if let kind = Gate.kind(asking: a.say ?? ""), Gate.yes(answer) == true { approved.insert(kind); refused.remove(kind) }
             return nil
         }
-        if a.risky {  // Ask in words and take any answer. The model reads it and decides again.
+        // The model says what it thinks is risky. The gate doesn't take its word for it.
+        let gate = consequence(of: a, in: controls, window: now.first ?? "")
+        if let gate, refused.contains(gate.kind) {
+            steps.append(step)
+            history.append("\(n). Not done, because the user has not said yes to it: \(a.summary). Finish without it, or stop")
+            rethink = true
+            return nil
+        }
+        let blocked = gate.map { !approved.contains($0.kind) && (unattended && $0.kind != .remember && $0.kind != .run || !Gate.asked($0.kind, in: said, name: a.text ?? "")) } ?? false
+        if blocked, gate?.kind == .remember {
+            steps.append(step)
+            history.append("\(n). Not remembered: the user didn't ask for that")
+            return nil
+        }
+        if blocked || (a.risky && !(gate.map { approved.contains($0.kind) } ?? false)) {  // Ask in words and take any answer. The model reads it and decides again.
             steps.append(step)
             history.append("\(n). Not done yet, checking first: \(a.summary)")
-            try await ask(a.say ?? "\(a.caption)?", as: .approval)
+            answer = ""
+            try await ask(blocked ? gate!.question : a.say ?? "\(a.caption)?", as: .approval)
+            if let kind = gate?.kind {
+                switch Gate.yes(answer) {
+                case true?: approved.insert(kind); refused.remove(kind)
+                case false?: refused.insert(kind)
+                case nil: unclear += 1; if unclear > 1 { refused.insert(kind) }
+                }
+            }
             return nil
         }
         if a.action != .wait { acted = true }
@@ -446,6 +558,8 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
                 (move.action, move.text) = (a.text?.isEmpty == false ? .type : .key, a.text?.isEmpty == false ? a.text : "delete")
             }
             note = try await world.perform(move)
+            if let gate { approved.remove(gate.kind) }  // One yes, one time
+            if a.action == .use { history[history.count - 1] += " (confirmed by macOS) \(note ?? "")" }
         } catch {
             history[history.count - 1] += Task.isCancelled ? " (interrupted)" : " (failed: \(error.localizedDescription))"
             try Task.checkCancellation()
@@ -466,6 +580,23 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         return nil
     }
 
+    /// What a step would send, pay, delete or run, whatever the model calls it.
+    private func consequence(of a: Action, in controls: [Control], window: String) -> (kind: Gate.Kind, question: String)? {
+        var kind: Gate.Kind?
+        switch a.action {
+        case .use: return world.consequence(a)
+        case .click, .double_click:
+            let p = try? Hands.point(a)
+            let under = controls.filter { c in p.map(c.frame.contains) ?? false }.min { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }
+            if let under { if !["row", "text", "field", "tab"].contains(under.role) { kind = Gate.kind(label: under.label) } }
+            if kind == nil, under.map({ !["row", "text", "field", "tab"].contains($0.role) }) ?? true { kind = Gate.kind(label: a.target) }
+        case .key: kind = Gate.kind(key: a.text ?? "", window: window, typed: [.type, .fill].contains(steps.last?.action.action))
+        case .type: kind = Gate.sendsByTyping(a.text ?? "", window: window) ? .send : nil
+        default: break
+        }
+        return kind.map { ($0, Gate.question($0, a)) }
+    }
+
     /// Waits for a typed or spoken answer. Doing something on screen instead counts as a takeover.
     private func ask(_ question: String, as kind: Phase = .asking) async throws {
         replied = false
@@ -476,7 +607,12 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         asking = true
         defer { asking = false; removeNotes { $0.lasting } }
         if speak { mouth.speak(question) }
-        while !replied { try await Task.sleep(for: .milliseconds(100)) }
+        let began = Date()
+        while !replied {
+            if unattended, Date().timeIntervalSince(began) > 600 { throw ModelError("Nobody answered, so I stopped at: \(question)") }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        unattended = false  // Someone is here
         rethink = true
         status = latest
         phase = .thinking

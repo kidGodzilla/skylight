@@ -59,7 +59,7 @@ import SwiftUI
     /// `--setup-check folder`: pictures of the real window with made-up state. Nothing is shown or asked for.
     private static func checkSetup(_ dir: URL) async {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let states = [Setup(fake: .welcome), Setup(fake: .screen, screen: .waiting), Setup(fake: .download, model: .missing), Setup(fake: .ready)]
+        let states = [Setup(fake: .welcome), Setup(fake: .screen, screen: .waiting), Setup(fake: .control, control: .waiting), Setup(fake: .download, model: .missing), Setup(fake: .ready)]
         for (i, s) in states.enumerated() {
             let w = setupWindow(s)
             try? await Task.sleep(for: .seconds(1))
@@ -68,6 +68,15 @@ import SwiftUI
             try? rep.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent("\(i).png"))
             print("window \(Int(w.frame.width))x\(Int(w.frame.height))")
         }
+        let memory = Memory(file: nil, facts: ["I take meetings after ten.", "My sister is Dana Reyes."])
+        memory.note(.init(at: Date().addingTimeInterval(-90000), request: "Open Photoshop.", steps: ["Open Photoshop"], outcome: "Photoshop isn't installed on this Mac.", finished: false))
+        memory.note(.init(at: Date(), request: "Move my design review to Friday at eleven.", steps: ["Look in your calendar", "Move Design review to 2026-12-18 11:00"], outcome: "Design review is now Friday at 11:00.", finished: true))
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 460), styleMask: [.titled], backing: .buffered, defer: false), v = NSHostingView(rootView: MemoryView(memory: memory))
+        w.isReleasedWhenClosed = false
+        w.contentView = v
+        w.appearance = NSAppearance(named: .aqua)
+        try? await Task.sleep(for: .seconds(1))
+        if let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) { v.cacheDisplay(in: v.bounds, to: rep); try? rep.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent("memory.png")) }
     }
 
     private func showSetup() {

@@ -103,7 +103,7 @@ struct Island: View {
     private var word: String {
         switch scene {
         case .closed: ""
-        case .ready: "Skylight"
+        case .ready: agent.asleep ? "Asleep" : "Skylight"
         case .standby, .listening: agent.loading ? "Getting ready" : agent.ignored ? "Not for me" : "Listening"
         case .thinking: "Thinking"
         case .acting: "Acting"
@@ -176,23 +176,25 @@ struct Island: View {
     }
 
     private var mic: some View {
-        Button { agent.listening.toggle() } label: {
-            Image(systemName: agent.listening ? "mic.fill" : "mic.slash.fill")
+        Button { agent.listening && !agent.asleep ? (agent.listening = false) : agent.wake() } label: {
+            Image(systemName: agent.asleep ? "moon.fill" : agent.listening ? "mic.fill" : "mic.slash.fill")
                 .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(agent.listening ? .black : .white.opacity(0.85))
+                .foregroundStyle(awake ? .black : .white.opacity(0.85))
                 .frame(width: 30, height: 22)
-                .background(agent.listening ? Color.day : .white.opacity(0.14), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .background(awake ? Color.day : .white.opacity(0.14), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .frame(height: sky.notch.bar).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(agent.listening ? "Turn microphone off" : "Turn microphone on")
-        .accessibilityLabel(agent.listening ? "Turn microphone off" : "Turn microphone on")
+        .help(micHelp)
+        .accessibilityLabel(micHelp)
     }
+    private var awake: Bool { agent.listening && !agent.asleep }
+    private var micHelp: String { awake ? "Turn microphone off" : agent.asleep ? "Start listening. The microphone is on, waiting for “Hey Skylight”" : "Turn microphone on" }
 
     private var field: some View {
         HStack(spacing: 8) {
             TextField("", text: Binding(get: { agent.input }, set: { sky.edited($0) }),
-                      prompt: Text(scene == .asking || scene == .approval ? (agent.listening ? "Say or type" : "Answer") : agent.running ? "Change direction" : "What should I do?").foregroundStyle(dim))
+                      prompt: Text(scene == .asking || scene == .approval ? (agent.listening ? "Say or type" : "Answer") : agent.running ? "Change direction" : agent.asleep ? "Say “Hey Skylight” or type" : "What should I do?").foregroundStyle(dim))
                 .textFieldStyle(.plain).font(.system(size: 16, design: .serif)).foregroundStyle(.white)
                 .focused($typing)
                 .onSubmit { sky.submit() }
