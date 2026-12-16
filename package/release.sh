@@ -42,7 +42,7 @@ else
   FLAGS+=("DEVELOPMENT_TEAM=${TEAM:-${${SIGN##*\(}%\)}}" SKYLIGHT_TIMESTAMP=YES OTHER_CODE_SIGN_FLAGS=--timestamp)
 fi
 mkdir -p "$OUT"
-xcodebuild -project Skylite.xcodeproj -scheme Skylight -configuration Release -derivedDataPath "$OUT/dd" "${FLAGS[@]}" build -quiet
+xcodebuild -project Skylite.xcodeproj -scheme Skylight -configuration Release -derivedDataPath "$OUT/dd" "${FLAGS[@]}" clean build -quiet  # Clean: a reused app keeps its old seal around newly signed parts
 codesign --verify --deep --strict "$APP"
 pack "$APP"
 if [[ "$SIGN" != - ]]; then codesign --sign "$SIGN" --timestamp "$DMG"; fi
