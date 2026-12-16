@@ -143,6 +143,9 @@ extension Practice {
                           ("The skylight is leaking.", nil), ("Hey, Skyler, come here.", nil), ("Hey, look at the highlight.", nil), ("OK Skylight stop", "stop")] as [(String, String?)] { check("wake: \(t)", Wake.request(in: t) == want) }
         for (t, want) in [("Stop listening.", true), ("Hey Skylight, go to sleep.", true), ("Please stop listening", true), ("Stop listening to that podcast", false), ("Stop", false)] { check("sleep: \(t)", Wake.sleeps(t) == want) }
         check("mic off", Wake.micOff("Turn off the microphone.") && Wake.micOff("Skylight, turn your mic off") && !Wake.micOff("Turn off the microphone in Zoom"))
+        var k = DoubleTap()
+        check("double tap", [k.tap(at: 1), k.tap(at: 1.3), k.tap(at: 1.5), k.tap(at: 3)] == [false, true, false, false])
+        k.other(); check("not with typing between", !k.tap(at: 3.2))
         check("days", When.span("2026-12-17", nil, now: Date()).1 == When.parse("2026-12-18")!.date && When.span("2026-12-17", "2026-12-18", now: Date()).1 == When.parse("2026-12-19")!.date)
         print("RULES \(right)/\(total)")
     }

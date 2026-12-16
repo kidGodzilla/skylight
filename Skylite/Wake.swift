@@ -32,15 +32,34 @@ enum Wake {
     }
 }
 
-/// ⌥S from anywhere. Needs no permission.
+/// The same key twice in a row, quickly, with nothing typed in between.
+struct DoubleTap {
+    private var last = -Double.infinity
+    mutating func tap(at t: Double) -> Bool {
+        let twice = t - last < 0.6
+        last = twice ? -.infinity : t  // A third tap starts over
+        return twice
+    }
+    mutating func other() { last = -.infinity }
+}
+
+/// Caps Lock twice, or ⌥S, from anywhere. Twice leaves Caps Lock as it was.
 @MainActor enum HotKey {
-    static let label = "⌥S"
+    static let label = "Caps Lock twice"
+    private static var taps = DoubleTap()
+    private static var monitors: [Any] = []
     private static var act: () -> Void = {}
     private static var ref: EventHotKeyRef?
 
     static func install(_ action: @escaping () -> Void) {
         act = action
         guard ref == nil else { return }
+        let see: (NSEvent) -> Void = { e in
+            let (key, at, flags) = (e.keyCode, e.timestamp, e.type == .flagsChanged)
+            MainActor.assumeIsolated { if flags, key == UInt16(kVK_CapsLock) { if taps.tap(at: at) { act() } } else { taps.other() } }
+        }
+        if let m = NSEvent.addGlobalMonitorForEvents(matching: [.flagsChanged, .keyDown], handler: see) { monitors.append(m) }
+        if let m = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .keyDown], handler: { see($0); return $0 }) { monitors.append(m) }
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         InstallEventHandler(GetApplicationEventTarget(), { _, _, _ in
             DispatchQueue.main.async { MainActor.assumeIsolated { HotKey.act() } }

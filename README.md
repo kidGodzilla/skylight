@@ -23,8 +23,8 @@ If you use [sushi](https://github.com/beamivalice/sushi), Skylight shares its mo
 ## Use
 
 - Talk. Or hover over the notch and type.
-- Say "stop listening" to send it to sleep and "Hey Skylight" to wake it. The mic stays on while it sleeps. ⌥S does both.
-- Say "turn off the microphone" for silence. Only the notch, its menu or ⌥S turns it back on.
+- Say "stop listening" to send it to sleep and "Hey Skylight" to wake it. The mic stays on while it sleeps. Caps Lock twice, or ⌥S, does both.
+- Say "turn off the microphone" for silence. Only the notch, its menu or those keys turn it back on.
 - Right-click the notch for the mic, history, demo, settings and quit.
 - Move the mouse to take over. Press Esc twice to stop.
 
