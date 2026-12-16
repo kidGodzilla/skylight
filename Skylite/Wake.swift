@@ -32,9 +32,9 @@ enum Wake {
     }
 }
 
-/// ⌃⌥⌘S from anywhere. Needs no permission.
+/// ⌥S from anywhere. Needs no permission.
 @MainActor enum HotKey {
-    static let label = "⌃⌥⌘S"
+    static let label = "⌥S"
     private static var act: () -> Void = {}
     private static var ref: EventHotKeyRef?
 
@@ -46,6 +46,6 @@ enum Wake {
             DispatchQueue.main.async { MainActor.assumeIsolated { HotKey.act() } }
             return noErr
         }, 1, &spec, nil, nil)
-        RegisterEventHotKey(UInt32(kVK_ANSI_S), UInt32(controlKey | optionKey | cmdKey), EventHotKeyID(signature: 0x534B594C, id: 1), GetApplicationEventTarget(), 0, &ref)
+        RegisterEventHotKey(UInt32(kVK_ANSI_S), UInt32(optionKey), EventHotKeyID(signature: 0x534B594C, id: 1), GetApplicationEventTarget(), 0, &ref)
     }
 }

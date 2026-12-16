@@ -163,7 +163,7 @@ final class Choice: NSMenuItem {
         func add(_ title: String, _ key: String = "", _ act: @escaping () -> Void) { m.addItem(Choice(title, key, act)) }
         let awake = agent.listening && !agent.asleep
         let listen = Choice(awake ? "Stop Listening" : "Start Listening", "s") { [weak self] in self?.agent.toggleListening() }
-        listen.keyEquivalentModifierMask = [.control, .option, .command]
+        listen.keyEquivalentModifierMask = [.option]
         m.addItem(listen)
         if agent.listening { add("Turn Microphone Off") { [weak self] in self?.agent.listening = false } }
         if agent.running { add("Stop Task") { [weak self] in self?.agent.stop("Stopped") } }
