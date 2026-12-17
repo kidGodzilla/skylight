@@ -5,6 +5,8 @@ import AppKit
     static let hint = "Try: “Put on some jazz.” Or: “Read Mina's email and make that change in my calendar.”"
     private static var id: String { (Bundle.main.bundleIdentifier ?? "") + ".demo" }
 
+    static func close() { NSRunningApplication.runningApplications(withBundleIdentifier: id).forEach { $0.terminate() } }
+
     @discardableResult static func open() -> Bool {
         let app = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/Skylight Demo.app")
         guard FileManager.default.fileExists(atPath: app.path) else { return false }

@@ -27,14 +27,32 @@ enum Windows {
     /// The frontmost window, or the one under a point. Skips Skylight's own.
     static func name(at point: CGPoint? = nil) -> String { names(at: point).first ?? "none" }
 
-    /// Front to back.
-    static func names(at point: CGPoint? = nil) -> [String] {
+    private static let askers: Set<String> = ["UserNotificationCenter", "universalAccessAuthWarn", "SecurityAgent", "CoreServicesUIAgent", "coreauthd", "LocalAuthenticationRemoteService", "tccd"]
+    static func prompt() -> String? {
+        let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+        return all.contains { w in
+            guard askers.contains(w[kCGWindowOwnerName as String] as? String ?? ""), w[kCGWindowAlpha as String] as? Double ?? 1 > 0.05 else { return false }
+            return (w[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) }.map { $0.width > 80 && $0.height > 50 } ?? true  // Some keep a tiny hidden window
+        } ? "macOS prompt" : nil
+    }
+
+    private static func all() -> [(info: [String: Any], frame: CGRect)] {
         let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
         return all.compactMap { w in
             guard w[kCGWindowLayer as String] as? Int == 0,
                   w[kCGWindowOwnerPID as String] as? Int32 != ProcessInfo.processInfo.processIdentifier,
                   let d = w[kCGWindowBounds as String] as? NSDictionary, let r = CGRect(dictionaryRepresentation: d),
-                  r.width > 80, r.height > 80, point.map(r.contains) ?? true else { return nil }
+                  r.width > 80, r.height > 80 else { return nil }
+            return (w, r)
+        }
+    }
+
+    static func frontApp() -> pid_t? { all().first?.info[kCGWindowOwnerPID as String] as? Int32 }
+    static func frontFrame() -> CGRect? { all().first?.frame }
+
+    /// Front to back.
+    static func names(at point: CGPoint? = nil) -> [String] {
+        all().filter { point.map($0.frame.contains) ?? true }.map { w, _ in
             let app = w[kCGWindowOwnerName as String] as? String ?? "Unknown"
             let title = w[kCGWindowName as String] as? String ?? ""
             return title.isEmpty ? app : "\(app) “\(title.prefix(60))”"
@@ -48,13 +66,29 @@ enum Windows {
     }
 }
 
-/// Screenshots of the main display, without Skylight's own windows.
+/// Screenshots of the display the front window is on, without Skylight's own windows.
 final class Screen {
-    private var filter: SCContentFilter?
+    /// The display being looked at, in global points. A step's 0 to 1000 coordinates are measured on it.
+    private(set) static var display = CGMainDisplayID()
+    static var frame: CGRect { let b = CGDisplayBounds(display); return b.isEmpty ? CGDisplayBounds(CGMainDisplayID()) : b }
+
+    /// Moves to the display with most of the front window. Called just before looking, never between looking and acting.
+    static func follow() {
+        var ids = [CGDirectDisplayID](repeating: 0, count: 16), n: UInt32 = 0
+        guard CGGetActiveDisplayList(16, &ids, &n) == .success, n > 1, let w = Windows.frontFrame() else { display = CGMainDisplayID(); return }
+        display = pick(for: w, from: ids.prefix(Int(n)).map { ($0, CGDisplayBounds($0)) }) ?? CGMainDisplayID()
+    }
+    static func pick(for w: CGRect, from all: [(CGDirectDisplayID, CGRect)]) -> CGDirectDisplayID? {
+        func shared(_ r: CGRect) -> CGFloat { let i = r.intersection(w); return i.isNull ? 0 : i.width * i.height }
+        return all.max { shared($0.1) < shared($1.1) }.flatMap { shared($0.1) > 0 ? $0.0 : nil }
+    }
+
+    private var filter: SCContentFilter?, shown = CGMainDisplayID()
 
     func prepare() async throws {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        guard let display = content.displays.first(where: { $0.displayID == CGMainDisplayID() }) else {
+        shown = Self.display
+        guard let display = content.displays.first(where: { $0.displayID == shown }) ?? content.displays.first(where: { $0.displayID == CGMainDisplayID() }) else {
             throw ModelError("No main display")
         }
         let me = content.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }
@@ -62,8 +96,8 @@ final class Screen {
     }
 
     func capture(width: Int) async throws -> Shot {
-        if filter == nil { try await prepare() }
-        let size = CGDisplayBounds(CGMainDisplayID()).size
+        if filter == nil || shown != Self.display { try await prepare() }
+        let size = Self.frame.size
         let config = SCStreamConfiguration()
         config.width = width
         config.height = Int(Double(width) * size.height / size.width)

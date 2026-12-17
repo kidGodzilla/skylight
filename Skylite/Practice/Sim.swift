@@ -47,8 +47,12 @@ struct El {
     var log: [String] = []
     var saved: [String: Any] = [:]
     var afterAction: ((Int) -> Void)?
+    private weak var lastFront: SimApp?
+    private var frontSince = Date.distantPast
     private(set) var actions = 0
     let tools = SimTools()
+    private(set) var drawn: [Ink] = []
+    func drew(_ ink: [Ink]) { if !ink.isEmpty { drawn = ink } }
     var demo: Bool { visible.contains { $0 is Site } }
     let now = When.parse("2026-12-15 17:40")!.date
     func consequence(_ a: Action) -> (kind: Gate.Kind, question: String)? { tools.consequence(a) }
@@ -75,8 +79,12 @@ struct El {
     func minimized() async -> [String] { apps.filter { $0.open && $0.minimized }.map(\.name) }
 
     /// What accessibility would list: the front window only, and only what can be seen.
+    func prompt() -> String? { nil }
     func controls() async -> [Control] {
         guard let w = visible.first else { return [] }
+        // Like the real Mac: a page that was covered hands over only its title at first.
+        if w !== lastFront { (lastFront, frontSince) = (w, Date()) }
+        if w is Site, Date().timeIntervalSince(frontSince) < 0.6 { return [Control(role: "text", label: w.app, frame: w.frame)] }
         await (w as? Site)?.refresh()
         let roles: [El.Kind: String] = [.text: "text", .button: "button", .primary: "button", .danger: "button", .field: "field", .row: "row",
                                         .link: "link", .tab: "tab", .toggle: "switch", .icon: "button"]
@@ -104,7 +112,15 @@ struct El {
                 if !line.isEmpty { visible.first?.text(line) }
             }
         case .key: key((a.text ?? "").lowercased().replacingOccurrences(of: " ", with: ""))
-        case .scroll: let p = try at(); if let w = visible.first(where: { $0.frame.contains(p) }) { w.wheel(CGPoint(x: p.x - w.frame.minX, y: p.y - w.frame.minY), up: a.text?.lowercased() == "up") }
+        case .scroll: let p = try at(); if let w = visible.first(where: { $0.frame.contains(p) }) {
+            let q = CGPoint(x: p.x - w.frame.minX, y: p.y - w.frame.minY), up = ["up", "top"].contains(a.text?.lowercased())
+            func there(_ s: String) -> Bool { w.els().contains { $0.named && $0.frame.maxY <= w.frame.height && $0.label.localizedCaseInsensitiveContains(s) } }
+            if let words = a.scrollsTo {
+                for _ in 0..<40 where !there(words) { w.wheel(q, up: false) }
+                if !there(words) { for _ in 0..<40 { w.wheel(q, up: true) } }
+                note = there(words) ? "“\(words)” is now in view" : "“\(words)” isn't in there; looked from top to end"
+            } else { for _ in 0..<(["top", "bottom"].contains(a.text?.lowercased()) ? 40 : 1) { w.wheel(q, up: up) } }
+        }
         case .open_app:
             let want = (a.text ?? "").lowercased().replacingOccurrences(of: ".app", with: "")
             guard let app = apps.first(where: { $0.app.lowercased() == want }) else { throw ModelError("no app called “\(a.text ?? "")” is installed on this Mac") }
@@ -130,7 +146,7 @@ struct El {
             }
         case .wait: try await Task.sleep(for: .milliseconds(500))
         case .use: note = try tools.use(a, now: now)
-        case .fill, .ask, .done: break  // The agent splits fill into a click, select all and typing
+        case .fill, .ask, .done, .draw, .menu, .drag: break  // The agent splits fill into a click, select all and typing
         }
         log.append(a.summary)
         afterAction?(actions)
@@ -160,6 +176,20 @@ struct El {
         case "cmd+tab": if visible.count > 1 { raise(visible[1]) }
         default: w.key(k)
         }
+    }
+
+    private let bars: [String: [(String, String)]] = [
+        "Xcode": [("File > New > Project…", "cmd+shift+n"), ("Product > Run", "cmd+r"), ("Product > Build", "cmd+b"), ("Product > Stop", "cmd+."), ("Product > Clean Build Folder…", "cmd+shift+k")],
+        "Safari": [("File > New Tab", "cmd+t"), ("File > Close Tab", "cmd+w"), ("File > New Window", "cmd+n")],
+        "Mail": [("File > New Message", "cmd+n"), ("Message > Reply", "cmd+r"), ("Message > Archive", "")], "Notes": [("File > New Note", "cmd+n")],
+    ]
+    func menus() async -> [Command] { (bars[visible.first?.app ?? ""] ?? []).filter { !$0.1.isEmpty }.map { Command(path: $0.0, shortcut: $0.1) } }
+    func choose(_ path: String) async throws -> Outcome {
+        guard let c = Command.find(path, in: await menus()) else { throw ModelError("no command “\(path)” in the menus") }
+        actions += 1
+        key(c.shortcut)
+        afterAction?(actions)
+        return Outcome(proof: .reacted, note: "")
     }
 
     // MARK: Drawing

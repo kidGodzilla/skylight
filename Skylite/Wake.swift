@@ -32,6 +32,74 @@ enum Wake {
     }
 }
 
+/// Understood without the model when it is obvious. Everything else is `unsure`, and the model decides.
+extension Wake {
+    enum Meant { case yes, no, unsure }
+
+    /// “Stop”, said to whatever is running. Not “Stop by the shop”.
+    static func stops(_ text: String) -> Bool {
+        var w = Phrase.words(request(in: text) ?? text).filter { !Phrase.fillers.contains($0) }
+        while w.count > 1, let f = w.first, ["no", "wait", "okay", "ok", "hey", "please", "skylight", "just", "actually"].contains(f) { w.removeFirst() }
+        while w.count > 1, let l = w.last, ["please", "now", "skylight"].contains(l) { w.removeLast() }
+        let s = w.joined(separator: " ")
+        return ["stop", "stop it", "stop that", "cancel", "cancel that", "cancel it", "never mind", "nevermind"].contains(s) || (!w.isEmpty && w.allSatisfy { $0 == "stop" })
+    }
+
+    /// Commands, as the first word of a request.
+    static let verbs: Set = ["open", "close", "quit", "launch", "minimize", "maximize", "hide", "show", "scroll", "zoom", "click", "press", "select", "copy", "paste", "cut", "undo", "redo", "save", "delete", "remove", "move", "rename", "create",
+        "make", "new", "search", "find", "go", "switch", "turn", "set", "mute", "unmute", "pause", "play", "resume", "refresh", "reload", "send", "reply", "forward", "archive", "email", "message", "write", "draft", "type", "add", "put",
+        "download", "upload", "print", "take", "start", "run", "build", "book", "remind", "empty", "lock", "check", "read", "attach", "share", "drag", "drop", "change", "look", "tell", "mark", "flag", "sort", "replace", "highlight", "draw", "restart", "browse", "insert", "duplicate", "compress", "increase", "decrease"]
+    /// Verbs people only use about a screen.
+    private static let screenVerbs: Set = ["minimize", "maximize", "rename", "scroll", "zoom", "refresh", "reload", "unmute", "archive"]
+    private static let apps: Set = ["safari", "chrome", "firefox", "slack", "xcode", "finder", "photoshop", "figma", "terminal", "notion", "spotify", "zoom", "outlook", "gmail", "excel", "powerpoint", "illustrator", "calculator", "textedit", "keynote", "imessage", "facetime", "github", "youtube", "whatsapp", "discord", "todoist", "obsidian"]
+    private static let things: Set = ["tab", "tabs", "folder", "folders", "file", "files", "browser", "desktop", "email", "emails", "inbox", "drafts", "screenshot", "downloads", "spreadsheet", "document", "documents", "pdf", "bluetooth", "wifi",
+        "notifications", "calendar", "reminders", "font", "toolbar", "sidebar", "attachment", "attachments", "website", "webpage", "wallpaper", "brightness", "app", "apps", "settings", "spam", "newsletter", "cursor", "url", "paragraph"]
+    private static let pairs = ["dark mode", "light mode", "system settings", "this page", "the page", "this web", "the web", "web for", "all the text", "the text", "shopping list", "menu bar", "all the windows", "a note", "new note", "into notes", "to notes", "open notes", "open mail", "open photos", "open messages", "open music", "open maps"]
+    /// Signs that a person is being spoken to.
+    private static let people: Set = ["you", "your", "you're", "you'll", "yours", "you've", "we", "we're", "us", "our", "i'm", "i'll", "he", "she", "he's", "she's", "they", "they're", "his", "mate", "mum", "mom", "dad", "daddy", "mummy", "guys", "everyone", "everybody", "folks", "love", "honey", "babe", "dude", "darling", "sweetie",
+        "yeah", "thanks", "bye", "honestly", "phone", "ipad", "tv", "telly", "cabinet", "drawer", "desk", "shelf", "bag", "car", "fridge", "kitchen", "laptop", "someone", "somebody"]
+    /// Things people also ask each other to do, so “Can you …” settles nothing.
+    private static let favours: Set = ["send", "forward", "reply", "email", "message", "share", "check", "read", "print", "move", "put", "add", "look", "book", "write", "tell", "make", "take", "bring", "show", "find", "attach", "draft"]
+    private static let vague: Set = ["a", "bit", "little", "more", "again", "please", "up", "down", "in", "out", "left", "right", "to", "the", "top", "bottom", "further", "everything", "all", "this", "that", "it", "windows", "window", "page", "lot"]
+
+    /// A command that leaves nothing to add, as lower-case words.
+    static func isWhole(_ w: [String]) -> Bool {
+        guard let first = w.first, w.count > 1 else { return false }
+        let rest = w.dropFirst(), s = w.joined(separator: " ")
+        if ["scroll", "zoom"].contains(first) { return rest.allSatisfy(vague.contains) && !["to", "the", "a", "this", "that"].contains(w.last!) }
+        if ["open", "minimize", "maximize", "quit", "close", "hide", "launch", "show"].contains(first), w.count < 4, apps.contains(w.last!) { return true }
+        if ["go back", "go forward", "undo that", "undo it", "redo that", "close this tab", "close the tab", "close this window", "select all", "take a screenshot", "minimize everything", "minimize all the windows", "next tab", "previous tab", "go home"].contains(s) { return true }
+        return ["turn", "switch"].contains(first) && (rest.contains("on") || rest.contains("off")) && ["mode", "bluetooth", "wifi", "notifications", "fi"].contains { rest.contains($0) } && !["on", "off"].contains(w.last!)
+    }
+
+    /// Whether words were said to Skylight. `talking`: other people were just heard. `asked`: it is waiting for an answer.
+    static func meant(_ text: String, running: Bool = false, asked: Bool = false, talking: Bool = false) -> Meant {
+        let s = Phrase.words(text).filter { !Phrase.fillers.contains($0) }
+        guard !s.isEmpty else { return .unsure }
+        if !running, !asked {
+            if s.count < 7, s.allSatisfy({ ["yeah", "yep", "totally", "right", "sure", "thanks", "thank", "you", "bye", "cool", "wow", "nice", "exactly", "okay", "ok", "so", "much", "haha", "true", "good", "sounds", "great", "lovely"].contains($0) }) { return .no }
+            if s.count > 3, ["he", "she", "they"].contains(s[0]), ["said", "says", "told", "was", "were", "went", "thinks", "never", "always", "didn't", "doesn't", "don't", "wants", "wanted", "moved", "clicked", "thought", "just"].contains(s[1]) { return .no }
+            let all = s.joined(separator: " ")
+            if ["talk to you later", "you're on mute", "on your way in", "on your way out", "on your way home", "when you land", "grab me a", "get me a coffee", "save me a seat", "save me a slice", "pass me the", "come here", "dinner's ready"].contains(where: all.contains) { return .no }
+        }
+        guard !asked, !talking, s.count <= 16, people.isDisjoint(with: s.dropFirst(["can", "could", "would"].contains(s[0]) && s.count > 1 && s[1] == "you" ? 2 : 0)) else { return .unsure }
+        let parts = text.split { ".?!".contains($0) }.map { Phrase.words(String($0)).filter { !Phrase.fillers.contains($0) } }.filter { !$0.isEmpty }
+        return !parts.isEmpty && parts.allSatisfy(isCommand) ? .yes : .unsure
+    }
+
+    private static func isCommand(_ words: [String]) -> Bool {
+        var w = words, polite = false
+        while w.count > 1, ["please", "okay", "ok", "now", "and", "then"].contains(w[0]) { w.removeFirst() }
+        if w.count > 2, ["can", "could", "would"].contains(w[0]), w[1] == "you" { polite = true; w.removeFirst(w[2] == "please" ? 3 : 2) }
+        let all = " " + w.joined(separator: " ") + " ", first = w[0]
+        let named = !things.isDisjoint(with: w) || !apps.isDisjoint(with: w.dropFirst()) || pairs.contains { all.contains(" \($0) ") }
+        if !polite, ["what's on my calendar", "how many unread", "what's in my inbox", "do i have any unread", "do i have any new email", "when is my next meeting"].contains(where: { all.hasPrefix(" " + $0) }) { return true }
+        guard verbs.contains(first), !(polite && favours.contains(first)) else { return false }
+        if [" send me ", " give me ", " get me ", " for me ", " tell me ", " with me ", " to me "].contains(where: all.contains) { return false }
+        return named || isWhole(w) || screenVerbs.contains(first)
+    }
+}
+
 /// The same key twice in a row, quickly, with nothing typed in between.
 struct DoubleTap {
     private var last = -Double.infinity

@@ -58,14 +58,23 @@ import AppKit
         let only = option("--practice").flatMap { $0.hasPrefix("--") ? nil : $0.split(separator: ",").map(String.init) }
         if only == ["download"] { return await download() }
         if let i = args.firstIndex(of: "--server"), args.indices.contains(i + 1), let u = URL(string: args[i + 1]) { Engine.base = u }
+        if let i = args.firstIndex(of: "real") { return await real(args[(i + 1)...].prefix { !$0.hasPrefix("--") }.map { $0 }) }
         if args.contains("--own-engine") {  // The copy of the model server this app would start itself
-            let engine = Engine(alone: true), start = Date()
+            let engine = Engine(ownPort: 12439, alone: true), start = Date()
+            Engine.openings = Model.openings(effort: option("--effort") ?? "auto")
             engine.start()
             do { try await engine.waitUntilReady() } catch { return print("ENGINE FAILED \(error.localizedDescription)") }
             print("ENGINE READY \(Engine.base) in \(String(format: "%.1f", Date().timeIntervalSince(start)))s with \(Engine.tool?.path ?? "")")
         }
         if only == ["hearing"] { return await hearing() }
         if only == ["rules"] { return rules() }
+        if args.contains("away") { return await away((option("away") ?? "--").hasPrefix("--") ? [] : option("away")!.split(separator: ",").map(String.init), idle: Double(option("--idle") ?? "") ?? 120, effort: option("--effort") ?? "low") }
+        if only == ["windows"] { return await windows(args) }
+        if only == ["stage"] { return await stage() }
+        if only == ["stage-host"] { return await stageHost() }
+        if only == ["listen"] { return await listen(args) }
+        if only == ["lines"] { return lines() }
+        if only == ["voice"] { return await voice(args) }
         if only == ["files"] { return await files(args.last ?? "") }
         if only == ["wake"] { return await wake(args.last ?? "") }
         let rounds = Int(option("--repeat") ?? "") ?? 1, out = option("--out")
@@ -73,7 +82,7 @@ import AppKit
         defer { ProcessInfo.processInfo.endActivity(awake) }
         var passes = 0, total = 0, lies = 0, times: [Double] = [], all: [Double] = [], stepCount = 0
         let web = only?.contains { $0.hasPrefix("demo") } == true
-        for d in web ? Drill.demo : Drill.all + Drill.tools where only == nil || only == ["demo"] || (only == ["tools"] && Drill.tools.contains { $0.name == d.name }) || only!.contains(d.name) {
+        for d in web ? Drill.demo : Drill.all + Drill.tools + Drill.draw where only == nil || (only == ["draw"] && d.name.hasPrefix("draw-")) || only == ["demo"] || (only == ["tools"] && Drill.tools.contains { $0.name == d.name }) || only!.contains(d.name) {
             for round in 1...rounds {
                 let o = await play(d)
                 total += 1; passes += o.pass ? 1 : 0; lies += o.lied ? 1 : 0; times.append(o.seconds); all += o.steps; stepCount += o.steps.count
@@ -178,6 +187,7 @@ import AppKit
         d.setup(sim)
         let agent = Agent(world: sim, memory: sim.tools.memory)
         if let i = CommandLine.arguments.firstIndex(of: "--effort"), CommandLine.arguments.indices.contains(i + 1) { agent.effort = CommandLine.arguments[i + 1] }
+        if let i = CommandLine.arguments.firstIndex(of: "--width"), CommandLine.arguments.indices.contains(i + 1), let w = Int(CommandLine.arguments[i + 1]) { agent.width = w }
         var answers = d.answers, said = "", log: [String] = [], steps: [Double] = [], finished = true
         if let i = d.interrupt { sim.afterAction = { if $0 == i.after { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { agent.hear(i.text) } } } }
         let start = Date()

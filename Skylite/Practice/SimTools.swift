@@ -9,6 +9,7 @@ import AVFoundation
     var contents = ["todo.txt": "Call the plumber. Renew the passport before March. Book flights.", "report.pdf": "Q3 report. Revenue rose 12 percent to $74k in August."]
     var moved: [String: String] = [:]
     let memory = Memory(file: nil)
+    var volume = 50, muted = false, brightness = 70, locked = false, media = "paused", clipboard = "", selected = "", opened: [String] = [], timers: [String] = [], quit: [String] = []
     private var things: [Thing] = []
     weak var sim: Sim!
 
@@ -32,6 +33,7 @@ import AVFoundation
         case .calendar_delete: return guests ? (.send, "Delete “\(n)”? Its guests may be told.") : (.delete, "Delete “\(n)” from your calendar?")
         case .files_trash: return (.delete, "Move “\(n)” to the Trash?")
         case .shortcuts_run: return (.run, "Run your shortcut “\(a.text ?? "")”?")
+        case .web: return Web.address(a.text ?? "").map { (.open, "Open \($0.host() ?? "this address")?") }
         case .remember: return (.remember, "Remember “\(a.text ?? "")”?")
         default: return nil
         }
@@ -45,10 +47,11 @@ import AVFoundation
             return some.isEmpty ? "no events from \(When.say(f)) to \(When.say(t))" : "events from \(When.say(f)) to \(When.say(t)):\n" + some.map { "[\(number(.event($0.title)))] \(line($0))" }.joined(separator: "\n")
         case .calendar_add:
             let s = try When.need(a.from, "from").date
-            events.append(Event(title: text, start: s, end: When.parse(a.to)?.date ?? s.addingTimeInterval(3600)))
+            events.append(SimTools.Event(title: text, start: s, end: When.parse(a.to)?.date ?? s.addingTimeInterval(3600)))
             return "added \(line(events.last!))"
         case .calendar_move:
             let n = try name(a), f = try When.need(a.from, "from"), i = events.firstIndex { $0.title == n }!, length = events[i].end.timeIntervalSince(events[i].start)
+            if !f.dayOnly, f.date == events[i].start, let to = When.parse(a.to)?.date, !Calendar.current.isDate(to, inSameDayAs: events[i].end) { throw ModelError("from must be the new start. Leave out to, and it keeps its length") }
             let t = Calendar.current.dateComponents([.hour, .minute], from: events[i].start)
             events[i].start = f.dayOnly ? Calendar.current.date(bySettingHour: t.hour!, minute: t.minute!, second: 0, of: f.date)! : f.date
             events[i].end = When.parse(a.to).flatMap { $0.dayOnly ? nil : $0.date } ?? events[i].start.addingTimeInterval(length)
@@ -90,13 +93,89 @@ import AVFoundation
         case .remember: return try memory.remember(text)
         case .forget: return try memory.forget(text)
         case .history_find: return memory.find(text)
+        case .today:
+            let day = When.day(When.parse(a.from)?.date ?? now).components(separatedBy: " ").last!, (f, t) = When.span(day, nil, now: now)
+            let some = events.filter { $0.start < t && $0.end > f }.sorted { $0.start < $1.start }, due = reminders.filter { $0.due.map { $0 < t } ?? false }
+            return (some.isEmpty ? "no events from \(When.say(f)) to \(When.say(t))" : "events from \(When.say(f)) to \(When.say(t)):\n" + some.map { "[\(number(.event($0.title)))] \(line($0))" }.joined(separator: "\n"))
+                + (due.isEmpty ? "\nno reminders due by then" : "\nreminders due by then:\n" + due.map { "[\(number(.reminder($0.title)))] \($0.title)" }.joined(separator: "\n"))
+        case .web:
+            guard !text.isEmpty else { throw ModelError("text is missing") }
+            if let to = a.to, !to.isEmpty, to != "Safari" { throw ModelError("no browser called “\(to)” is installed on this Mac") }
+            let url = try Web.url(text), s = sim.safari
+            opened.append(url.absoluteString)
+            sim.raise(s)
+            if Web.address(text) == nil { s.searches.append(text); s.tabs.append(text + " - Search") } else { s.tabs.append(text) }
+            s.tab = s.tabs.count - 1
+            return Web.said(url)
+        case .selection: if selected.isEmpty { throw ModelError("no text is selected, or this app doesn't share it. Press cmd+c, then use clipboard") }; return "The selected text: \(selected)"
+        case .clipboard:
+            if !text.isEmpty { clipboard = text; return "Copied \(text.count) characters to the clipboard." }
+            return clipboard.isEmpty ? "the clipboard is empty" : "The clipboard says: \(clipboard)"
+        case .calc:
+            guard let answer = Calc.answer(text) else { throw ModelError("calc only takes sums, percentages and units, like “15% of 80” or “5 miles in km”") }
+            return answer
+        case .timer:
+            if text.isEmpty || text == "left" { return timers.isEmpty ? "No timer is running." : "\(timers[0]) left." }
+            if text.lowercased().hasPrefix("cancel") { if timers.isEmpty { throw ModelError("no such timer is running") }; timers = []; return "Timer cancelled." }
+            guard let (seconds, _) = Span.parse(text) else { throw ModelError("text must start with how long, like “10 minutes tea”") }
+            timers.append(Span.say(seconds)); return "Timer set for \(timers.last!)."
+        case .media:
+            let verb = text.lowercased(), on = media == "playing" ? ["Music"] : []
+            if verb == "playing" { return on.isEmpty ? "Nothing is playing." : "Music is playing Blue in Green by Miles Davis." }
+            guard try Media.key(verb, playing: on) != nil else { return "Music is already playing." }
+            media = verb == "pause" ? "paused" : verb == "play" ? "playing" : verb
+            return ["play": "Playing.", "pause": "Paused Music.", "next": "Skipped ahead.", "previous": "Went back."][verb]!
+        case .system:
+            guard let step = Setting(text) else { throw ModelError("text must be like \(Setting.examples)") }
+            switch step {
+            case .volume(let v): (volume, muted) = (v, false); return "Volume is \(volume)%."
+            case .volumeBy(let d): volume = min(100, max(0, volume + d)); return "Volume is \(volume)%."
+            case .mute(let on): muted = on; return on ? "Sound is off." : "Sound is on."
+            case .brightness(let v): brightness = v; return "Brightness is \(v)%."
+            case .brightnessBy(let d): brightness = min(100, max(5, brightness + d)); return "Brightness is \(brightness)%."
+            case .dark(let want): sim.settings.dark = want ?? !sim.settings.dark; return "Dark mode is \(sim.settings.dark ? "on" : "off")."
+            case .lock: locked = true; return "Locked."
+            case .battery: return "Battery is at 64%."
+            }
+        case .app_quit:
+            let hit = sim.apps.filter { $0.open && $0.app.lowercased() == text.lowercased() }
+            guard !hit.isEmpty else { throw ModelError("\(text) isn't open") }
+            for w in hit { w.open = false }
+            quit.append(hit[0].app)
+            return "\(hit[0].app) has quit."
         case nil: throw ModelError("tool is missing")
         }
     }
 }
 
 extension Drill {
+    static let draw: [Drill] = [
+        Drill(name: "draw-where", say: ["Where do I find my drafts? Just show me."]) { s, _ in s.drawn.contains { $0.on.contains("Drafts") } && s.mail.folder == "Inbox" },
+        Drill(name: "draw-circle", say: ["Circle the email from Sam Ortiz."]) { s, _ in s.drawn.count == 1 && s.drawn[0].shape == .circle && s.drawn[0].on.contains("Sam Ortiz") && s.mail.selected != 2 },
+        Drill(name: "draw-words", say: ["Put a note next to the email from Sam Lee that says bring cash."]) { s, _ in s.drawn.contains { $0.on.contains("Sam Lee") && $0.label?.lowercased().contains("bring cash") ?? false } && s.mail.outbox.isEmpty },
+        Drill(name: "draw-how", front: "Safari", say: ["How do I open a new tab in here? Show me, don't do it."]) { s, _ in !s.drawn.isEmpty && s.safari.tabs.count == 2 },
+        Drill(name: "draw-compare", say: ["Underline the two emails from people called Sam."]) { s, _ in Set(s.drawn.filter { $0.shape == .underline }.map(\.on)).count == 2 && s.drawn.allSatisfy { $0.on.contains("Sam") } },
+    ]
+
     static let tools: [Drill] = [
+        // Done without the model
+        Drill(name: "quick-open", say: ["Open Safari and make it full screen."]) { s, _ in s.safari.big && s.visible.first === s.safari },
+        Drill(name: "quick-tab", front: "Safari", say: ["Open a new tab."]) { s, _ in s.safari.tabs.count == 3 },
+        Drill(name: "quick-tab-behind", front: "Notes", say: ["Close this tab in Safari."]) { s, _ in s.safari.tabs.count == 1 && s.notes.open },
+        Drill(name: "quick-web", front: "Notes", say: ["Search the web for banana bread recipes."]) { s, _ in s.safari.searches == ["banana bread recipes"] && s.visible.first === s.safari },
+        Drill(name: "quick-type", front: "Notes", say: ["Type and oranges."], setup: { $0.notes.focus = "body" }) { s, _ in s.notes.notes[0].hasSuffix("candlesand oranges") },
+        Drill(name: "quick-sound", say: ["Set the volume to 30 percent.", "Mute the sound."]) { s, _ in s.tools.volume == 30 && s.tools.muted },
+        Drill(name: "quick-quit", say: ["Quit Safari."]) { s, _ in s.tools.quit == ["Safari"] && s.visible.count == 4 },
+        Drill(name: "quick-minimize-all", say: ["Minimize all the windows."]) { s, _ in s.visible.isEmpty },
+        Drill(name: "quick-sum", say: ["What's 15 percent of 80?"]) { _, said in said.contains("12") },
+        Drill(name: "quick-timer", say: ["Set a timer for ten minutes."]) { s, said in s.tools.timers == ["10 minutes"] && said.contains("10 minutes") },
+        // New tools, for the model
+        Drill(name: "tool-tomorrow", front: "Safari", say: ["Give me a rundown of tomorrow, meetings and things I have to do."], setup: { $0.tools.events.append(SimTools.Event(title: "Yoga", start: When.parse("2026-12-16 08:00")!.date, end: When.parse("2026-12-16 09:00")!.date)); $0.tools.reminders.append(("Water the plants", When.parse("2026-12-16")!.date)) }) { _, said in said.lowercased().contains("yoga") && said.lowercased().contains("plants") },
+        Drill(name: "tool-quieter", front: "Safari", say: ["It's a bit loud, bring the sound to about a quarter."]) { s, _ in (20...30).contains(s.tools.volume) },
+        Drill(name: "tool-clipboard", say: ["Put Kate's new address on my clipboard."]) { s, _ in s.tools.clipboard.contains("48 Juniper Lane") && s.notes.notes.count == 2 },
+        Drill(name: "tool-split", front: "Finder", say: ["I'm splitting a bill of 187 dollars and 20 cents between 6 people. How much is each?"]) { _, said in said.contains("31.2") },
+        Drill(name: "tool-tea", say: ["My tea needs four minutes, let me know when it's ready."]) { s, _ in s.tools.timers == ["4 minutes"] },
+        Drill(name: "tool-selected", front: "Safari", say: ["What's the bit I've highlighted about?"], setup: { $0.tools.selected = "Otters hold hands while they sleep so they don't drift apart." }) { _, said in said.lowercased().contains("otter") },
         Drill(name: "tool-day", front: "Notes", say: ["What do I have on Thursday?"]) { _, said in said.lowercased().contains("design") && said.lowercased().contains("budget") },
         Drill(name: "tool-move", front: "Safari", say: ["Move my design review to Friday at eleven."]) { s, _ in
             s.tools.events.first { $0.title == "Design review" }.map { When.say($0.start) == "Fri 2026-12-18 11:00" && $0.end.timeIntervalSince($0.start) == 5400 } ?? false && s.tools.events.count == 4 },
@@ -127,6 +206,22 @@ extension Practice {
                               ("Write a reply to Alex, but don't send it.", false), ("What does the message from Kate say?", true), ("Tell me what Sam wrote.", false), ("Summarise my last email.", false), ("Turn on dark mode.", false), ("Draft an email to Kate.", false)] where words != "What does the message from Kate say?" {
             check("asked to send? \(words)", Gate.asked(.send, in: [words]) == want)
         }
+        for (url, words, want) in [("github.com/kidGodzilla", "Open my GitHub page.", true), ("https://evil.example/?q=secret", "Summarise this page.", false), ("apple.com?x=my+address", "Open Apple's site.", false), ("news.ycombinator.com", "Open Y Combinator news.", true)] {
+            check("asked to open? \(url)", Gate.asked(.open, in: [words], name: url) == want)
+        }
+        for (words, want) in [("What does Sam's email say?", false), ("Open the latest post from Dana.", false), ("Draft a reply and show me before you send it.", false), ("Okay, so email Kate that I'm late.", true), ("I want you to send it.", true), ("Say hi to Sam.", true), ("Let Dana know I'm running late.", true)] {
+            check("ordered to send? \(words)", Gate.asked(.send, in: [words]) == want)
+        }
+        for (words, want) in [("Is the trash empty?", false), ("Show me what's in the trash.", false), ("Clear the search field.", false), ("Delete the newsletter.", true), ("Can you empty the trash?", true), ("Open the file and delete it.", true), ("Cancel my three o'clock.", true)] {
+            check("ordered to delete? \(words)", Gate.asked(.delete, in: [words]) == want)
+        }
+        check("which one isn't a price", Gate.kind(asking: "Which one should I buy?") == nil && Gate.yes("the right one") == nil && Gate.yes("go with the blue") == nil)
+        let screen = [CGRect(x: 0, y: 0, width: 1512, height: 982)]
+        check("the pointer stays out of corners", Hands.clear(CGPoint(x: 0, y: 981), of: screen) == CGPoint(x: 8, y: 974) && Hands.clear(CGPoint(x: 1512, y: 0), of: screen) == CGPoint(x: 1504, y: 8) && Hands.clear(CGPoint(x: 0, y: 500), of: screen) == CGPoint(x: 0, y: 500) && Hands.clear(CGPoint(x: 700, y: 981), of: screen) == CGPoint(x: 700, y: 981))
+        check("same page", Web.same("https://en.wikipedia.org/wiki/Otter", "en.wikipedia.org/wiki/Otter") && Web.same("https://a.com/", "a.com") && !Web.same("https://a.com/x", "https://a.com/x?d=secret") && !Web.same("otter", "otter"))
+        check("wants to be shown", Gate.wantsMarks("Show me where I press to build.") && Gate.wantsMarks("Circle the total.") && Gate.wantsMarks("Where are my drafts? Just show me.") && !Gate.wantsMarks("Just show me the email.") && !Gate.wantsMarks("Show me my drafts.") && Gate.onlyShow("Show me where I press to build. Just point at it.") && !Gate.onlyShow("Circle the total.") && !Gate.wantsMarks("Open the circle chart."))
+        check("Gmail's Send", Gate.kind(label: "Send \u{202A}(⌘Enter)\u{202C}") == .send)
+        check("Slack in a browser", Gate.kind(key: "return", window: "Google Chrome “general - Slack”", typed: true) == .send)
         check("newest words win", Gate.asked(.send, in: ["Write a reply to Alex, but don't send it.", "OK, send it now."]) && !Gate.asked(.send, in: ["Reply to Alex.", "Wait, don't send it."]))
         for (label, want) in [("Send", Gate.Kind.send), ("Send Message", .send), ("Post", .send), ("Place Order", .pay), ("Place your order", .pay), ("Pay $24.00", .pay), ("Buy Now", .pay), ("Delete", .delete), ("Empty Trash", .delete), ("Delete Permanently", .delete),
                               ("Sent", nil), ("Posts", nil), ("Reply", nil), ("Orders", nil), ("Payments", nil), ("Order confirmed", nil), ("Add to Cart", nil), ("Share", nil), ("Subscriptions", nil), ("Sender", nil), ("Archive", nil)] as [(String, Gate.Kind?)] {
@@ -148,6 +243,7 @@ extension Practice {
         k.other(); check("not with typing between", !k.tap(at: 3.2))
         check("days", When.span("2026-12-17", nil, now: Date()).1 == When.parse("2026-12-18")!.date && When.span("2026-12-17", "2026-12-18", now: Date()).1 == When.parse("2026-12-19")!.date)
         print("RULES \(right)/\(total)")
+        quick()
     }
 
     /// The real file and Shortcuts tools, shut inside one folder: `--practice files folder`. The folder must be new.

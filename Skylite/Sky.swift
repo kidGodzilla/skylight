@@ -292,7 +292,7 @@ final class Choice: NSMenuItem {
     private var look: Look {
         var l: Look
         switch scene {
-        case .closed, .standby: l = expanded ? Look(intensity: 0.5) : agent.notes.isEmpty ? .off : Look(intensity: 0.55)
+        case .closed, .standby: l = expanded ? Look(intensity: 0.5) : agent.notes.isEmpty && agent.ink.isEmpty ? .off : Look(intensity: 0.55)
         case .ready: l = Look(intensity: 0.5)
         case .listening: l = Look(intensity: 0.6, breathes: true)
         case .thinking: l = Look(intensity: 0.85, cloud: 1, tint: Look.overcast, moves: true)
@@ -323,7 +323,7 @@ final class Choice: NSMenuItem {
     private func shine() {
         let l = look
         light.reduceMotion = reduceMotion
-        if l.intensity > 0 || !agent.notes.isEmpty, !sheet.isVisible {
+        if l.intensity > 0 || !agent.notes.isEmpty || !agent.ink.isEmpty, !sheet.isVisible {
             sheet.setFrame(notch.screen, display: false)
             sheet.orderFrontRegardless()
             panel.orderFrontRegardless()
@@ -333,7 +333,7 @@ final class Choice: NSMenuItem {
     }
 
     private func dark() {
-        if agent.notes.isEmpty, look.intensity == 0 { sheet.orderOut(nil) }
+        if agent.notes.isEmpty, agent.ink.isEmpty, look.intensity == 0 { sheet.orderOut(nil) }
     }
 
     func noteRect(_ n: Note) -> CGRect? {

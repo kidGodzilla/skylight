@@ -5,7 +5,7 @@ import SwiftUI
 /// `--demo <beat>` holds one. `--snapshot <folder>` writes each as a PNG over a dark and a light desktop.
 @MainActor final class Demo {
     enum Beat: String, CaseIterable {
-        case closed, nudge, ready, standby, listening, thinking, acting, typing, paused, asking, approval, done, label, beside, list, error
+        case closed, nudge, ready, standby, listening, thinking, acting, typing, paused, asking, approval, done, label, beside, list, draw, error
     }
 
     private let agent: Agent
@@ -102,6 +102,13 @@ import SwiftUI
             agent.phase = .idle
             agent.show(Note(["400 g spaghetti", "4 egg yolks", "150 g guanciale", "60 g pecorino", "Black pepper"], title: "Ingredients",
                             at: .point(CGPoint(x: size.width * 0.70, y: size.height * 0.42))))
+        case .draw:
+            agent.phase = .idle
+            let all = [Control(role: "button", label: "Reply", frame: CGRect(x: size.width * 0.10, y: size.height * 0.30, width: 84, height: 30)),
+                       Control(role: "text", label: "Thursday at 3:30", frame: CGRect(x: size.width * 0.22, y: size.height * 0.50, width: 190, height: 22))]
+            let marks = [Mark(shape: .circle, id: 1, label: "1. Open the reply"), Mark(shape: .underline, id: 2, color: .red),
+                         Mark(shape: .arrow, x: 720, y: 560, x2: 780, y2: 600, label: "2. Then send it here", color: .blue), Mark(shape: .box, x: 690, y: 720, x2: 900, y2: 820, label: "Draft", color: .green)]
+            agent.draw(marks.compactMap { Ink($0, controls: all, screen: CGRect(origin: .zero, size: size)) })
         case .error:
             agent.status = "Server returned 503: the model is still loading."
             agent.phase = .error

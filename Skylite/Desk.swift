@@ -101,7 +101,9 @@ enum Desk {
             try await confirm("\(w.name) would not come back") { read(w.element, kAXMinimizedAttribute) as? Bool != true }
         case "close":
             guard let button = read(w.element, kAXCloseButtonAttribute) else { throw ModelError("\(w.name) has no close button") }
-            AXUIElementPerformAction(button as! AXUIElement, kAXPressAction as CFString)  // It may ask about unsaved work, so look again.
+            AXUIElementPerformAction(button as! AXUIElement, kAXPressAction as CFString)
+            for _ in 0..<24 { if read(w.element, kAXRoleAttribute) == nil { return "it is closed" }; try await Task.sleep(for: .milliseconds(50)) }
+            return Agent.stays
         case "fullscreen", "exit fullscreen":
             let on = verb == "fullscreen"
             if full() == on { return on ? "it was already full screen" : "it was already not full screen" }

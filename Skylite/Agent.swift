@@ -50,9 +50,10 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
     @Published var aim: CGPoint?   // Where the next click lands, top-left based
     @Published var caption = ""    // The current step, in words
     @Published private(set) var notes: [Note] = []
+    @Published private(set) var ink: [Ink] = []
 
     @AppStorage var width: Int
-    @AppStorage var effort: String
+    @AppStorage var effort: String { didSet { Engine.openings = Model.openings(effort: effort); Engine.warm() } }
     @AppStorage var settle: Int
     @AppStorage var speak: Bool
     @AppStorage var dryRun: Bool
@@ -60,8 +61,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
     var beforeRun: () -> Void = {}
 
     /// Something is being typed in the field: a running task waits, and speech leaves the field alone.
-    var typing = false { didSet { ears.muted = typing || speaking } }
-    private var speaking = false { didSet { ears.muted = typing || speaking } }
+    var typing = false { didSet { ears.muted = typing } }
 
     /// Fake data only: no model, mic, monitors or saved settings.
     let demo: Bool
@@ -81,9 +81,14 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
     private(set) var history: [String] = []
     private var turns: [Turn] = []  // Earlier requests, in memory only
     private var before: Shot?
-    private var windows: [String] = []
-    private var seen: [Control] = []
-    private var noted = 0      // How much of the history has its result written down
+    private var unseen = false  // The last step changed nothing that has a name
+    private var blind = false  // The last look had names only
+    private var pointed = false, waited = false  // Told to draw; waited for a page
+    private var shaky = false  // The last thing typed wasn't seen to arrive
+    private var carried: Set<Gate.Kind> = [], sentAt: Int?  // What was sent, paid or deleted in this task, and the step that last sent something
+    private var balked = false  // The last thing tried failed, and only looking things up has worked since
+    private var previous: Shot?, idleLooks = 0, worked = false
+    private var ahead: (task: String, work: Task<(Look, Reply), Error>)?  // Started before they finished speaking
     private var loops = Loops()
     private var warned = false  // Told once that it is repeating itself
     private var current: Task<Ending?, Error>?
@@ -101,6 +106,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
     private var spoken = false               // The task came by voice
     private var called = Date.distantPast    // When it was called by name, so the next words are surely for it
     private var said: [String] = []          // The user's own words for this task, oldest first
+    private var notesRead: [(window: String, line: String)] = [], bare: Set<String> = []
     private var answer = ""                  // Their last answer
     private var approved: Set<Gate.Kind> = [], refused: Set<Gate.Kind> = [], unclear = 0
     private var unattended = false           // Started by a shortcut, perhaps with nobody there
@@ -126,7 +132,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         self.world = world ?? Mac()
         self.memory = memory ?? (demo || world != nil ? Memory(file: nil) : .shared)
         let store = demo || world != nil ? UserDefaults(suiteName: "local.skylite.demo") : nil
-        _width = AppStorage(wrappedValue: 1024, "width", store: store)
+        _width = AppStorage(wrappedValue: 768, "width", store: store)
         _effort = AppStorage(wrappedValue: "auto", "effort", store: store)
         _settle = AppStorage(wrappedValue: 250, "settle", store: store)
         _speak = AppStorage(wrappedValue: false, "speak", store: store)
@@ -149,15 +155,27 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
             let slept = UserDefaults.standard.bool(forKey: "asleep")
             DispatchQueue.main.async { self.listening = true; self.asleep = slept }
         }
-        mouth.onPlaying = { [weak self] in self?.speaking = $0 }  // Don't transcribe ourselves.
+        ears.busy = { [weak self] in self?.running == true }
+        ears.onStop = { [weak self] in if self?.typing == false { self?.input = ""; self?.stop("Stopped by the user") } }
+        ears.onInterrupt = { [weak self] in self?.mouth.stop() }
+        ears.onLikely = { [weak self] in self?.guess($0) }
+        ears.onRetract = { [weak self] in self?.unlikely() }
+        mouth.onSaying = { [weak self] in self?.ears.saying = $0 }  // So it isn't taken for a request
+        if speak { mouth.load() }
         Engine.shared.$state.sink { [weak self] s in
             guard let self else { return }
             modelLoading = s != .ready
             if case .failed(let why) = s, !running { (status, phase) = (why, .error) }
         }.store(in: &bag)
+        Engine.openings = Model.openings(effort: effort)
         watchUser()
         HotKey.install { [weak self] in self?.toggleListening() }
         Self.main = self
+        Timers.announce = { [weak self] in
+            self?.show(Note($0))
+            NSSound(named: "Glass")?.play()
+            if self?.speak == true { self?.mouth.speak($0) }
+        }
     }
     private var bag: Set<AnyCancellable> = []
 
@@ -225,7 +243,16 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
             overheard = []
             return take(text, whole: nil)
         }
-        let late = checking, earlier = judge
+        let full = whole != nil && (!running || (spoken && !acted && !asking)) ? whole! : text
+        if judging == 0 {  // Plain cases need no model
+            switch meant(full) {
+            case .yes: overheard = []; return take(full, whole: whole)
+            case .no: return ignore(full)
+            case .unsure: break
+            }
+        }
+        if !running, judging == 0, !aside, !Quick.everyday(text), Quick.plan(text, apps: Quick.apps(in: world), windows: world.names(at: nil), front: world.name()) != nil { return take(text, whole: nil) }
+        let late = checking, earlier = judge, stopped = halt
         judging += 1
         if !asking, phase == .thinking { current?.cancel() }  // Frees the model to judge this at once.
         judge = Task {
@@ -234,20 +261,39 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
             if !practice { try? await Engine.shared.waitUntilReady() }
             let words = whole != nil && !running ? whole! : text
             overheard.removeAll { Date().timeIntervalSince($0.at) > 120 }
-            let ours = (try? await Model(effort: "off").isForUs(words, doing: running ? task : nil, question: waiting ? status : nil, earlier: turns, overheard: overheard.suffix(6).map(\.text))) ?? true
+            let ours = (try? await Model(effort: "off").isForUs(words, doing: running ? task : nil, question: waiting ? status : nil, earlier: turns, overheard: overheard.suffix(6).map(\.text))) ?? false  // Better to miss a request than act on talk
             judging -= 1
+            guard stopped == halt else { return }  // They said stop in the meantime
             if ours {
                 overheard = []
                 if running, late { checking = true }
                 take(words, whole: whole)
             } else {
-                overheard.append((words, Date()))
-                if !typing { input = "" }
-                ignored = true
-                let count = overheard.count
-                Task { try? await Task.sleep(for: .seconds(2.5)); if count == overheard.count || overheard.isEmpty { ignored = false } }
+                ignore(words)
             }
         }
+    }
+
+    private func meant(_ words: String) -> Wake.Meant {
+        let recent = Date().addingTimeInterval(-120)
+        return Wake.meant(words, running: running, asked: waiting, talking: overheard.contains { $0.at > recent })
+    }
+
+    private func ignore(_ words: String) {
+        unlikely()
+        overheard.append((words, Date()))
+        if !typing { input = "" }
+        ignored = true
+        let count = overheard.count
+        Task { try? await Task.sleep(for: .seconds(2.5)); if count == overheard.count || overheard.isEmpty { ignored = false } }
+    }
+
+    /// Probably the end of a sentence. If it is surely for us, start thinking.
+    private func guess(_ text: String) {
+        let request = Wake.request(in: text), justCalled = Date().timeIntervalSince(called) < 8
+        guard !asleep || request != nil, !typing else { return }
+        if let request, !request.isEmpty, justCalled || Wake.opens(text) { return likely(request) }
+        if justCalled || meant(text) == .yes { likely(text) }
     }
 
     private func take(_ text: String, whole: String?) {
@@ -263,10 +309,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         spoken = running && !wasRunning
     }
 
-    private func isStop(_ text: String) -> Bool {
-        ["stop", "stop it", "cancel", "never mind", "nevermind"]
-            .contains(text.lowercased().trimmingCharacters(in: .punctuationCharacters.union(.whitespaces)))
-    }
+    private func isStop(_ text: String) -> Bool { Wake.stops(text) }
 
     func submit(_ text: String) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -312,6 +355,8 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
 
     func stop(_ why: String) {
         upNext = nil
+        halt += 1
+        unlikely()
         mouth.stop()
         guard running else { return }
         work?.cancel()
@@ -335,14 +380,34 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         return true
     }
 
+    /// They seem to be done talking: looks and thinks already, but does nothing. Thrown away if more words come.
+    func likely(_ text: String) {
+        guard !running, judging == 0, practice || Engine.shared.isReady, practice || CGPreflightScreenCaptureAccess() else { return }
+        let task = pinned(text.trimmingCharacters(in: .whitespacesAndNewlines), to: world.name())
+        guard ahead?.task != task else { return }
+        guard Quick.plan(text, apps: Quick.apps(in: world), windows: world.names(at: nil), front: world.name()) == nil else { return }  // Needs no thought
+        ahead?.work.cancel()
+        let turns = turns
+        ahead = (task, Task {
+            try await world.prepare()
+            let l = try await look()
+            return (l, try await model().next(task: task, earlier: turns, steps: [], window: l.said, windows: l.names, minimized: l.minimized, controls: l.controls, commands: l.commands, jpeg: l.named ? nil : l.picture!.value.jpeg))
+        })
+    }
+    func unlikely() { ahead?.work.cancel(); ahead = nil }
+
     private func start(_ text: String) {
+        let lastDone = steps.last { ![.done, .ask, .wait].contains($0.action.action) }?.action
         mouth.stop()
         (said, answer, approved, refused, unclear, unattended) = ([text], "", [], [], 0, false)
         task = pinned(text, to: world.name())
+        if let a = ahead, a.task != task { a.work.cancel(); ahead = nil }
         (steps, history, before, resumedAt) = ([], [], nil, 0)
         (first, doubts, checking, upNext) = (nil, 0, false, nil)
-        (warned, seen, noted) = (false, [], 0)
+        (warned, unseen, previous, idleLooks, worked, blind, balked) = (false, false, nil, 0, false, false, false)
+        (carried, sentAt, pointed, waited) = ([], nil, false, false)
         loops = Loops()
+        (notesRead, bare) = ([], [])
         (takenOver, clicks, keys) = (false, 0, 0)
         (corrections, restated, acted, rethink, asking) = ([], nil, false, true, false)
         running = true
@@ -355,12 +420,15 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         beforeRun()
         work = Task {
             var final: Ending?
-            do { final = try await loop() } catch {
+            do {
+                final = try await instantly(text, after: lastDone)
+                if final == nil { final = try await loop() }
+            } catch {
                 if !Task.isCancelled { status = error.localizedDescription; phase = .error }
             }
             aim = nil
             running = false
-            removeNotes { $0.lasting }
+            removeNotes { $0.lasting && !$0.drawn }
             turns.append(Turn(request: task, steps: history, outcome: final.map { ($0.finished ? "" : "Not finished. ") + $0.text }
                               ?? (upNext == nil ? status : "Looked finished, but the user moved on before it was checked.")))
             if turns.count > 20 { turns.removeFirst() }
@@ -372,9 +440,32 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
             }
             status = final.text
             phase = final.finished ? .done : .error
-            if final.finished { show(Note(final.text)) }
+            if final.finished, !steps.allSatisfy({ [.key, .scroll, .type].contains($0.action.action) }) || steps.isEmpty { show(Note(final.text)) }
             if speak { mouth.speak(final.text) }
         }
+    }
+
+    /// Simple requests, done without the model. nil hands over to it, with whatever was already done.
+    private func instantly(_ text: String, after previous: Action?) async throws -> Ending? {
+        guard !dryRun, let plan = Quick.plan(text, apps: Quick.apps(in: world), windows: world.names(at: nil), front: world.name(), now: world.now, last: previous), !(world.demo && plan.actions.contains { $0.action == .use }) else { return nil }
+        acted = true
+        phase = .acting
+        let quick = Task { try await Quick.run(plan, on: world) { [weak self] in self?.caption = $0.caption } as Quick.Outcome? }
+        current = Task { _ = try? await withTaskCancellationHandler { try await quick.value } onCancel: { quick.cancel() }; return nil }
+        guard let out = try await withTaskCancellationHandler(operation: { try await quick.value }, onCancel: { quick.cancel() }) else { return nil }
+        try Task.checkCancellation()
+        history = out.done.enumerated().map { "\($0.offset + 1). \($0.element.action.summary)" + ([.use, .window].contains($0.element.action.action) ? " (confirmed: \($0.element.note ?? ""))" : "") }
+        if takenOver || !corrections.isEmpty {  // The model works out what is left
+            phase = .thinking
+            return nil
+        }
+        if let problem = out.problem {
+            history.append("The next part failed: \(problem)")
+            phase = .thinking
+            return nil
+        }
+        steps = out.done.enumerated().map { Step(id: $0.offset + 1, action: $0.element.action) }
+        return Ending(text: out.say.isEmpty ? "Done." : out.say, finished: true)
     }
 
     private func loop() async throws -> Ending {
@@ -389,7 +480,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
             while judging > 0 { try await Task.sleep(for: .milliseconds(30)) }
             if let full = restated {
                 task = pinned(full, to: world.name())
-                (restated, history, before, rethink, noted) = (nil, [], nil, true, 0)
+                (restated, history, before, rethink, unseen) = (nil, [], nil, true, false)
                 said = [full]
             }
             for c in corrections {  // What they said last is the task now. The old request only explains it.
@@ -413,116 +504,310 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
     /// A step dropped to judge some words, which turned out not to be for us, is simply taken again.
     private func resumed(_ e: Error) -> Bool { e is CancellationError || (e as? URLError)?.code == .cancelled }
 
-    /// Returns an ending when the task is over.
     /// Keys that work without anything to see, so they aren't mistaken for failures.
-    private static func quiet(_ s: Step?) -> String? {
-        guard let s, s.action.action == .key, let k = s.action.text?.lowercased().replacingOccurrences(of: " ", with: "") else { return nil }
+    private static func quiet(_ a: Action) -> String? {
+        guard a.action == .key, let k = a.text?.lowercased().replacingOccurrences(of: " ", with: "") else { return nil }
         return ["cmd+a": " (selected everything; typing now replaces it)", "cmd+c": " (copied; nothing to see)"][k]
     }
 
+    /// The screen at one moment.
+    private struct Look {
+        var names: [String], controls: [Control], minimized: [String] = [], commands: [String] = [], picture: Task<Shot, Error>? = nil, typist: String? = nil
+        var front: String { names.first ?? "none" }
+        /// For the model: keys don't always go to the window in front.
+        var said: String { front + (typist.map { ". Keys go to \($0), which has no window in front" } ?? "") }
+        var named: Bool { controls.filter { $0.role != "text" }.count >= 5 }
+        /// What can be read, to tell whether anything changed. Empty when the window names nothing.
+        var state: String { controls.isEmpty ? "" : (names + controls.map { "\($0.role)|\($0.label)|\($0.value)|\($0.frame.integral)" }).joined(separator: "\n") }
+        /// Where everything is, whatever it holds.
+        var layout: [String] { controls.map { "\($0.role)|\($0.label)|\($0.frame.integral)" } }
+        func shows(_ words: String) -> Bool {
+            let w = Self.plain(words)
+            return w.count > 1 && (names.contains { Self.plain($0).contains(w) } || controls.contains { Self.plain($0.label + " " + $0.value).contains(w) })
+        }
+        private static func plain(_ s: String) -> String { s.lowercased().map { $0.isLetter || $0.isNumber ? String($0) : " " }.joined().split(separator: " ").joined(separator: " ") }
+    }
+
+    /// Names only, which takes milliseconds.
+    private func glance() async -> Look {
+        let names = world.names(at: nil)
+        let typist = world.typist()
+        return Look(names: names, controls: await contents(of: names.first ?? "none"), typist: typist)
+    }
+
+    private func look() async throws -> Look {
+        let picture = Task { try await world.capture(width: width) }  // Taken now, waited for only when it is needed
+        var l = await glance()
+        async let minimized = world.minimized()
+        async let commands = commands()
+        (l.minimized, l.commands) = await (minimized, commands)
+        l.picture = picture
+        read(l.controls, in: l.front)
+        return l
+    }
+
+    /// One look, and the steps it leads to. Returns an ending when the task is over.
     private func step(_ n: Int) async throws -> Ending? {
         phase = .thinking
         var t = Date()
         func lap() -> Double { defer { t = Date() }; return Date().timeIntervalSince(t) }
 
-        let shot = try await world.capture(width: width)
-        let now = world.names(at: nil)
-        let controls = await world.controls()
-        if let before, history.count > noted, steps.last?.action.action != .use, history.last?.contains("Checked the screen:") != true, history.last?.hasPrefix("You are repeating") != true {
-            let change = Windows.change(from: windows, to: now) + (windows.first == now.first ? Control.change(from: seen, to: controls) : "")
-            history[history.count - 1] += shot.differs(from: before) || !change.isEmpty ? " (screen changed\(change))" : Self.quiet(steps.last) ?? (history.last?.contains("confirmed by macOS: it") == true ? "" : " (no visible change)")
+        while let who = world.prompt() {  // Only the user answers macOS itself
+            status = "Answer the \(who) and I'll carry on."
+            phase = .paused
+            try await Task.sleep(for: .milliseconds(300))
         }
-        // The same step making the same change again means something in between undid it.
-        let state = controls.isEmpty ? "" : (now + controls.map { "\($0.role)|\($0.label)|\($0.value)|\($0.frame.integral)" }).joined(separator: "\n")
-        let again = history.count > noted || steps.isEmpty ? loops.see(state, after: steps.last.map { "\($0.action.action) \($0.action.text ?? "")" } ?? "") : 0
-        if again == 2 {
-            rethink = true
-            history.append("You have now made this same change twice, so you are doing and undoing it. If the screen is how the Task wants it, you are done. Otherwise try another way.")
-        } else if again > 2 { return Ending(text: "I kept doing and undoing the same thing, so I stopped.", finished: false) }
-        noted = history.count  // A step taken again after an interruption is not described twice.
-        (windows, seen) = (now, controls)
-        let minimized = await world.minimized()
-        let previous = before ?? first ?? shot
+        if phase == .paused { (status, phase) = (latest, .thinking) }
+        let now: Look, reply: Reply
+        if history.isEmpty, let a = ahead, a.task == task, let r = try? await a.work.value, !r.0.state.isEmpty, r.0.state == (await glance()).state {
+            (now, reply) = r
+            blind = now.named  // Worked out while they were still talking
+        } else {
+            now = try await look()
+            if unseen, let last = history.last, let before {
+                let shot = try await now.picture!.value  // Nothing it named had changed, so go by the picture
+                worked = shot.differs(from: before)
+                history[history.count - 1] = last + (worked ? " (screen changed)" : " (no visible change)")
+            }
+            unseen = false
+            // Names say nearly everything, and reading the picture takes as long as all the rest. It is shown when they don't, or when something went wrong.
+            let stuck = blind || doubts > 0 || (rethink && !history.isEmpty) || history.last?.hasSuffix("(no visible change)") == true
+            blind = !stuck && now.named
+            reply = try await model().next(task: task, earlier: turns, steps: history, window: now.said, windows: now.names, minimized: now.minimized, controls: now.controls, commands: now.commands, notes: recall(now.controls), jpeg: blind ? nil : now.picture!.value.jpeg)
+        }
+        ahead = nil
+        let shot = try await now.picture!.value  // Before anything is touched
+        previous = before ?? first ?? shot
         before = shot
         if first == nil { first = shot }
-        let capture = lap()
-
-        // Think at the start, after the user steps in, and when a step did nothing. Otherwise be quick.
-        let think = rethink || history.last?.hasSuffix("(no visible change)") == true
-        let reply = try await Model(effort: effort == "auto" ? (think ? "low" : "off") : effort, facts: memory.facts, now: world.now, tools: !world.demo).next(task: task, earlier: turns, steps: history, window: now.first ?? "none", windows: now, minimized: minimized, controls: controls, jpeg: shot.jpeg)
+        let capture = max(0, lap() - reply.total)
         try await hush()  // Never act or reply over someone talking.
         rethink = false
-        var a = reply.action
-        var needsClick = a.action == .fill
-        if let id = a.id, ![.window, .open_app, .key, .use].contains(a.action), controls.indices.contains(id - 1) {
-            let f = controls[id - 1].frame, s = CGDisplayBounds(CGMainDisplayID())
-            a.x = Int(((f.midX - s.minX) / s.width * 1000).rounded()); a.y = Int(((f.midY - s.minY) / s.height * 1000).rounded())
-            if !controls[id - 1].label.isEmpty { a.target = String(controls[id - 1].label.prefix(80)) }
-            if a.action == .type, controls[id - 1].role == "field", !controls[id - 1].focused { needsClick = true }
-        }
         status = latest
-        caption = a.caption
-        var step = Step(id: n, action: a, capture: capture, firstToken: reply.firstToken,
-                        generate: reply.total - reply.firstToken)
-        // It is often too sure of itself, so "done" has to survive a second look at the screen.
-        if a.action == .done || (a.saysFinished && !history.isEmpty) {
-            status = "Checking it worked…"
-            checking = true
-            defer { checking = false }
-            let v = try await Model(effort: "low").check(task: task, earlier: turns, steps: history, claim: a.say ?? "Nothing is left to do.", controls: controls,
-                                                         start: (first ?? shot).jpeg, before: previous.jpeg, now: shot.jpeg)
-            try await hush()
-            status = latest
-            if a.action == .done { steps.append(step) }
-            switch v.status {
-            case .done: return Ending(text: a.action == .done ? a.say ?? v.say : v.say, finished: true)
-            case .impossible: return Ending(text: v.say, finished: false)
-            case .not_done:
-                doubts += 1
-                if doubts > 2 { return Ending(text: "I couldn't finish this. Still missing: \(v.missing)", finished: false) }
-                history.append("\(n). Checked the screen: probably not done. \(v.evidence) Still missing: \(v.missing)")
-                rethink = true
-                checking = false
-                if v.committed {  // Trying again could send or buy it twice.
-                    try await ask("\(v.say) Try again?")
-                    return nil
-                }
-                if a.action == .done { return nil }
-            }
-        }
-        if [.click, .double_click, .right_click, .fill, .scroll].contains(a.action), (try? Hands.point(a)) == nil || (a.x == 0 && a.y == 0) {
-            steps.append(step)
-            history.append("\(n). \(a.action.rawValue) failed: no position. Look for it again, or try another way")
+
+        let plan = reply.plan
+        shaky = false
+        if plan.steps.isEmpty, !plan.finished, blind { return nil }  // It asks to see the screen
+        blind = false
+        if plan.steps.isEmpty, !plan.finished {
+            idleLooks += 1
+            if idleLooks > 2 { return Ending(text: plan.say ?? "I couldn't work out what to do next.", finished: false) }
+            history.append("You gave no step, though the task isn't finished. Give one, ask, or give say if it is finished.")
             rethink = true
             return nil
         }
+        idleLooks = 0
+        let timing = (capture: capture, first: reply.firstToken, rest: reply.total - reply.firstToken)
+        let r = try await run(plan.steps, seen: now, timing: timing)
+        if Model.trace { print(String(format: "TRACE look %.2f act %.2f steps %d", capture, lap(), plan.steps.count)) }
+        if let end = r.ending { return end }
+        guard r.through, plan.finished else { return nil }
+        return try await finish(plan, from: now, to: r.look, sure: r.sure)
+    }
+
+    private func model() -> Model {
+        Model(effort: Model.plain(effort), facts: memory.facts, now: world.now, tools: !world.demo)
+    }
+
+    /// The app that keys go to.
+    private var keyboard: String { world.typist() ?? world.name().components(separatedBy: " “")[0] }
+    private func keyboard(_ l: Look) -> String { l.typist ?? l.front.components(separatedBy: " “")[0] }
+    private func has(_ app: String, at want: String) -> Bool {
+        func plain(_ s: String) -> String { s.lowercased().replacingOccurrences(of: ".app", with: "").filter { $0.isLetter || $0.isNumber } }
+        let a = plain(app), w = plain(want)
+        return w.isEmpty || a == w || a.contains(w) || w.contains(a)  // “Chrome” for “Google Chrome”, “Code” for “Visual Studio Code”
+    }
+
+    /// Takes the steps one after another, for as long as the screen goes along. `through`: all were taken. `sure`: each is known to have worked.
+    private func run(_ list: [Action], seen start: Look, timing: (capture: Double, first: Double, rest: Double)) async throws -> (through: Bool, sure: Bool, look: Look, ending: Ending?) {
+        var now = start, sure = true, meant = keyboard(start)
+        for (i, wanted) in list.enumerated() {
+            try Task.checkCancellation()
+            var a = wanted, on: Control?
+            if let id = a.id, ![.window, .open_app, .key, .use, .draw, .menu].contains(a.action), start.controls.indices.contains(id - 1) {
+                let c = start.controls[id - 1]
+                // With a Delete on every row, the rows may have moved up, and the one there now isn't the one that was meant.
+                if i > 0, start.controls.filter({ $0.role == c.role && $0.label == c.label }).count > 1, now.layout != start.layout {
+                    history.append("Stopped before “\(a.action.rawValue) \(c.label.prefix(60))”: several have that name and things have moved. Look again.")
+                    return (false, false, now, nil)
+                }
+                guard let here = i == 0 ? c : c.find(in: now.controls) else {
+                    history.append("Stopped before “\(a.action.rawValue) \(c.label.prefix(60))”: it isn't there any more. Look again.")
+                    return (false, false, now, nil)
+                }
+                on = here
+                let s = Screen.frame
+                a.x = Int(((here.frame.midX - s.minX) / s.width * 1000).rounded()); a.y = Int(((here.frame.midY - s.minY) / s.height * 1000).rounded())
+                if !here.label.isEmpty { a.target = String(here.label.prefix(80)) }
+                // Typing into a short field that holds something means changing it, not adding to the end: “5:00 PM5:00 PM”.
+                if a.action == .type, here.role == "field", !here.value.isEmpty, here.frame.height < 44, a.text?.first?.isWhitespace == false { a.action = .fill }
+            } else if i > 0, a.x != nil, now.front != start.front { return (false, false, now, nil) }  // That place now belongs to something else
+            if a.scrollsTo != nil, on == nil, a.x == nil, let area = now.controls.filter({ $0.role == "scroll area" }).max(by: { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }) ?? now.controls.first(where: { $0.role == "row" }) {
+                on = area  // It didn't say where, so the biggest list or page
+                let s = Screen.frame
+                a.x = Int((area.frame.midX - s.minX) / s.width * 1000); a.y = Int((area.frame.midY - s.minY) / s.height * 1000)
+            }
+            if on == nil, [.key, .type].contains(a.action) {
+                // Only to the app it was meant for: the one just opened, or the one that was in front
+                for _ in 0..<60 where !has(keyboard, at: meant) { try await Task.sleep(for: .milliseconds(50)) }
+                guard has(keyboard, at: meant) else {
+                    history.append("Stopped before “\(a.summary)”: \(keyboard) has the keyboard, not \(meant). Bring the right window to the front first.")
+                    return (false, false, now, nil)
+                }
+            }
+            if a.action == .open_app { meant = a.text ?? "" } else if a.action == .window, ["front", "restore"].contains(a.text) { meant = a.target.components(separatedBy: " “")[0] } else if a.action != .key, a.action != .type || a.text?.lowercased().contains("cmd+tab") == true { meant = "" }
+            caption = a.caption
+            let step = Step(id: steps.count + 1, action: a, capture: i == 0 ? timing.capture : 0, firstToken: i == 0 ? timing.first : 0, generate: i == 0 ? timing.rest : 0)
+            switch try await take(a, on: on, step: step, now: now) {
+            case .end(let e): return (false, false, now, e)
+            case .look: worked = false; return (false, false, now, nil)
+            case .still: continue
+            case .did(let confirmed):
+                if a.tool?.reads != true, a.action != .wait { balked = false }
+                let next = await glance()
+                let change = Windows.change(from: now.names, to: next.names) + (now.front == next.front ? Control.change(from: now.controls, to: next.controls) : "")
+                read(next.controls, in: next.front)
+                let same = change.isEmpty && now.state == next.state
+                if !change.isEmpty { history[history.count - 1] += " (screen changed\(change))" }
+                else if let q = Self.quiet(a) { history[history.count - 1] += q }
+                else if !same { history[history.count - 1] += " (screen changed)" }
+                unseen = same && !confirmed && Self.quiet(a) == nil && a.action != .wait
+                if unseen { sure = false }
+                // A question or an error came up, so what was said beforehand may not be true
+                if next.controls.contains(where: { $0.onReturn }), !now.controls.contains(where: { $0.onReturn }) { sure = false }
+                if a.action != .wait { worked = !unseen }
+                if same, confirmed, a.action == .window {
+                    history[history.count - 1] += ". The window is how it should be, so don't do this again"
+                    if steps.dropLast().last?.action.resembles(a) == true, list.count == 1 { return (true, true, next, Ending(text: "\(a.target.components(separatedBy: " “").first ?? a.target) is how you wanted it.", finished: true)) }
+                }
+                if [.type, .fill].contains(a.action) {
+                    let text = Reach.loose(a.text ?? "")
+                    shaky = !confirmed && !text.isEmpty && !next.controls.contains { $0.role == "field" && Reach.loose($0.value).contains(text) }
+                }
+                // The same step making the same change again means something in between undid it.
+                let again = loops.see(next.state, after: "\(a.action) \(a.text ?? "")")
+                if again > 2 { return (false, false, next, Ending(text: "I kept doing and undoing the same thing, so I stopped.", finished: false)) }
+                now = next
+                if again == 2 {
+                    rethink = true
+                    history.append("You have now made this same change twice, so you are doing and undoing it. If the screen is how the Task wants it, you are done. Otherwise try another way.")
+                    return (false, false, now, nil)
+                }
+                if repeats(a) {
+                    if warned { return (false, false, now, Ending(text: "I'm going in circles, so I stopped.", finished: false)) }
+                    (warned, rethink, resumedAt) = (true, true, steps.count)
+                    history.append("You are repeating yourself and it isn't working. Do something different: another control, a shortcut, a menu, or scroll.")
+                    return (false, false, now, nil)
+                }
+                if unseen, ![.key, .type].contains(a.action) { return (i == list.count - 1, false, now, nil) }  // It may not have worked, so look before building on it
+            }
+        }
+        return (true, sure, now, nil)
+    }
+
+    /// Three of the last six steps being the same one means it is going in circles.
+    private func repeats(_ a: Action) -> Bool {
+        guard a.action != .scroll, a.action != .wait else { return false }
+        let recent = steps.dropFirst(resumedAt)
+        return recent.suffix(6).filter { $0.action.resembles(a) }.count >= 3 || (a.action == .fill && recent.suffix(3).filter { $0.action.resembles(a) && $0.action.text == a.text }.count >= 2)
+    }
+
+    private enum Taken { case did(confirmed: Bool), still, look, end(Ending) }
+
+    /// One step: asks first where it must, then does it.
+    private func take(_ a: Action, on c: Control?, step given: Step, now: Look) async throws -> Taken {
+        var step = given
+        let n = step.id
+        if (a.action == .use && a.tool == nil) || ([.window, .open_app, .key, .menu].contains(a.action) && (a.text ?? "").isEmpty) {
+            steps.append(step)
+            history.append("\(n). \(a.action.rawValue) failed: \(a.action == .use ? "tool" : "text") is missing")
+            rethink = true
+            return .look
+        }
+        if c == nil, [.click, .double_click, .right_click, .fill, .scroll, .drag].contains(a.action), (try? Hands.point(a)) == nil || (a.x == 0 && a.y == 0) {
+            steps.append(step)
+            history.append("\(n). \(a.action.rawValue) \(a.target) failed: no position. Give its id or x,y, or try another way")
+            rethink = true
+            return .look
+        }
         if a.x != nil, let p = try? Hands.point(a) { aim = p } else if ![.type, .key].contains(a.action) { aim = nil }
-        if dryRun { steps.append(step); return Ending(text: "Dry run: \(a.summary)", finished: true) }
+        if dryRun { steps.append(step); return .end(Ending(text: "Dry run: \(a.summary)", finished: true)) }
         if a.action == .ask {
             steps.append(step)
-            let blank = "ask failed: say must hold the question itself, such as “The blue file or the red one?”"
+            let blank = "ask failed: text must hold the question itself, such as “The blue file or the red one?”"
             if (a.say ?? "").trimmingCharacters(in: .whitespaces).isEmpty, history.last?.contains(blank) != true {
                 history.append("\(n). \(blank)")
-                return nil
+                return .look
             }
             answer = ""
             try await ask(a.say ?? "What should I do next?")
             if let kind = Gate.kind(asking: a.say ?? ""), Gate.yes(answer) == true { approved.insert(kind); refused.remove(kind) }
-            return nil
+            return .look
+        }
+        if a.action == .draw, Screen.frame.origin != .zero {  // The overlay covers the main display only
+            steps.append(step)
+            history.append("\(n). draw failed: that window is on another display, where marks can't be drawn. Say it in words")
+            rethink = true
+            return .look
+        }
+        if a.action == .draw {  // Changes nothing, so it needs no check, no question and no waiting
+            let marks = (a.marks ?? []).prefix(6), placed = marks.compactMap { Ink($0, controls: now.controls, screen: Screen.frame) }
+            draw(placed)
+            steps.append(step)
+            history.append("\(n). " + (placed.isEmpty ? marks.isEmpty ? "cleared the marks" : "draw failed: no mark had a place. Give an id, or x,y and x2,y2" : "drawn: " + placed.map(\.summary).joined(separator: "; ")))
+            if placed.isEmpty, !marks.isEmpty { rethink = true; return .look }
+            worked = true
+            return .still
+        }
+        // Asked to be shown: getting to the window is fine, pressing things in it isn't.
+        if let s = said.last, Gate.onlyShow(s), ![.wait, .open_app, .window, .scroll].contains(a.action) {
+            steps.append(step)
+            history.append("\(n). Not done: \(a.summary). The user only wants to be shown. Draw on the window as it is now")
+            rethink = true
+            return .look
+        }
+        // Opening the page that is already there would ask for nothing and lose the place.
+        if a.action == .use, a.tool == .web, now.controls.contains(where: { $0.role == "field" && Web.same($0.value, a.text ?? "") }) {
+            steps.append(step)
+            history.append("\(n). Not needed: that page is already open. Read what is here, scroll to words on it, or answer")
+            rethink = true
+            return .look
+        }
+        // A permission is the user's to give. The prompt may also have come up since the last look.
+        if world.prompt() != nil || (c == nil && [.click, .double_click].contains(a.action) && a.target.lowercased().hasPrefix("allow")) {
+            steps.append(step)
+            history.append("\(n). Not done: \(a.summary). A macOS prompt is in the way and only the user may answer it")
+            if world.prompt() == nil { try await ask("Something is asking for permission. Allow it yourself if you want to, then tell me to go on.") }
+            return .look
         }
         // The model says what it thinks is risky. The gate doesn't take its word for it.
-        let gate = consequence(of: a, in: controls, window: now.first ?? "")
+        let gate = consequence(of: a, in: now.controls, window: now.front)
         if let gate, refused.contains(gate.kind) {
             steps.append(step)
             history.append("\(n). Not done, because the user has not said yes to it: \(a.summary). Finish without it, or stop")
             rethink = true
-            return nil
+            return .look
         }
-        let blocked = gate.map { !approved.contains($0.kind) && (unattended && $0.kind != .remember && $0.kind != .run || !Gate.asked($0.kind, in: said, name: a.text ?? "")) } ?? false
+        let blocked = gate.map { !approved.contains($0.kind) && (unattended && ![.remember, .run, .open].contains($0.kind) || !Gate.asked($0.kind, in: said, name: a.text ?? "")) } ?? false
         if blocked, gate?.kind == .remember {
             steps.append(step)
             history.append("\(n). Not remembered: the user didn't ask for that")
-            return nil
+            return .look
+        }
+        if shaky, gate?.kind == .send || gate?.kind == .pay {  // What was typed may still be arriving
+            shaky = false
+            steps.append(step)
+            history.append("\(n). Not done yet: \(a.summary). It isn't certain that everything typed has arrived. Read the message as it is now, put it right if needed, then send it")
+            return .look
+        }
+        // Pressing Send again with nothing new written: the app may only be slow
+        if gate?.kind == .send, let at = sentAt, !steps.dropFirst(at + 1).contains(where: { [.type, .fill, .menu, .drag].contains($0.action.action) || ($0.action.action == .key && $0.action.text?.lowercased() == "cmd+v") }), !approved.contains(.send) {
+            steps.append(step)
+            history.append("\(n). Not done yet, because something was already sent and nothing new was written since: \(a.summary)")
+            answer = ""
+            try await ask("I already sent something. Send again?", as: .approval)
+            if Gate.yes(answer) == true { approved.insert(.send) } else { refused.insert(.send) }
+            return .look
         }
         if blocked || (a.risky && !(gate.map { approved.contains($0.kind) } ?? false)) {  // Ask in words and take any answer. The model reads it and decides again.
             steps.append(step)
@@ -536,48 +821,163 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
                 case nil: unclear += 1; if unclear > 1 { refused.insert(kind) }
                 }
             }
-            return nil
+            return .look
         }
         if a.action != .wait { acted = true }
+        if ![.wait, .use].contains(a.action) { erase { $0.shape != .note } }  // The screen is about to change under them
         phase = .acting  // Set before the click, so the island can get out of its way.
-        t = Date()
-        let place = (try? Hands.point(a)).map { " in \(world.name(at: $0))" } ?? ""
+        let t = Date()
+        let place = c == nil ? (try? Hands.point(a)).map { " in \(world.name(at: $0))" } ?? "" : " in \(now.front)"
         history.append("\(n). \(a.summary)\(place)")
-        var note: String?
+        defer { if phase == .acting { phase = .thinking } }
         do {
-            if needsClick {
-                var click = a
-                (click.action, click.text) = (.click, nil)
-                _ = try await world.perform(click)
-                try await Task.sleep(for: .milliseconds(120))
+            let done: Outcome
+            switch a.action {
+            case .menu: done = try await world.choose(a.text ?? "")
+            case .drag: done = try await world.drag(from: c.map(Place.on) ?? .at(Hands.point(a)), to: try spot(a.to ?? "", in: now.controls))
+            default: done = try await world.act(a, on: c)
             }
-            var move = a
-            if a.action == .fill {
-                (move.action, move.text) = (.key, "cmd+a")
-                _ = try await world.perform(move)
-                (move.action, move.text) = (a.text?.isEmpty == false ? .type : .key, a.text?.isEmpty == false ? a.text : "delete")
-            }
-            note = try await world.perform(move)
-            if let gate { approved.remove(gate.kind) }  // One yes, one time
-            if a.action == .use { history[history.count - 1] += " (confirmed by macOS) \(note ?? "")" }
+            if let gate { approved.remove(gate.kind); carried.insert(gate.kind); if gate.kind == .send { sentAt = steps.count } }  // One yes, one time
+            let confirmed = (done.proof == .confirmed || [.use, .window].contains(a.action)) && !done.note.contains(Self.stays)
+            if confirmed { history[history.count - 1] += " (confirmed\(done.note.isEmpty ? "" : ": " + done.note))" } else if !done.note.isEmpty { history[history.count - 1] += " (\(done.note))" }
+            if ![.use, .wait].contains(a.action) { _ = await world.settle(max: Double(max(settle, 50)) / 1000) }
+            step.act = Date().timeIntervalSince(t)
+            steps.append(step)
+            return .did(confirmed: confirmed)
         } catch {
+            step.act = Date().timeIntervalSince(t)
+            steps.append(step)
             history[history.count - 1] += Task.isCancelled ? " (interrupted)" : " (failed: \(error.localizedDescription))"
             try Task.checkCancellation()
             guard error is ModelError else { throw error }
+            balked = true
             rethink = true  // Tell the model and let it find another way.
+            return .look
         }
-        if a.action == .window, a.text != "close", history.last?.contains("(failed") == false { history[history.count - 1] += " (confirmed by macOS\(note.map { ": " + $0 } ?? ""))" }
-        step.act = lap()
-        steps.append(step)
+    }
 
-        // Three of the last six steps being the same one means it is going in circles.
-        if a.action != .scroll, steps.dropFirst(resumedAt).suffix(6).filter({ $0.action.resembles(a) }).count >= 3 || (a.action == .fill && steps.dropFirst(resumedAt).suffix(3).filter({ $0.action == a }).count >= 2) {
-            if warned { return Ending(text: "I'm going in circles, so I stopped.", finished: false) }
-            (warned, rethink, resumedAt) = (true, true, steps.count)
-            history.append("You are repeating yourself and it isn't working. Do something different: another control, a shortcut, a menu, or scroll.")
+    /// Counts the stops, so nothing decided before one starts after it.
+    private var halt = 0
+    static let stays = "it is still open. It may be asking about unsaved work, which is for the user to answer"
+
+    private var isQuestion: Bool {
+        let t = (said.last ?? "").lowercased()
+        return t.hasSuffix("?") || ["what", "when", "who", "where", "which", "how", "is ", "are ", "do i", "does", "did", "tell me", "read "].contains { t.hasPrefix($0) }
+    }
+
+    /// Every number in an answer, and some of its words, are on screen or were read.
+    private func grounded(_ say: String, in now: Look) -> Bool {
+        func words(_ s: String) -> [String] { s.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init) }
+        let seen = Set(words((said + now.controls.map { $0.label + " " + $0.value } + now.names + notesRead.map(\.line) + history + turns.flatMap { [$0.request, $0.outcome] + $0.steps } + memory.facts).joined(separator: " ")))
+        let w = words(say), numbers = w.filter { $0.contains(where: \.isNumber) }, names = w.filter { $0.count > 4 && seen.contains($0) }
+        return numbers.allSatisfy(seen.contains) && !(numbers.isEmpty && names.isEmpty)
+    }
+
+    /// Where something is dragged to: a control's number, or "x,y".
+    private func spot(_ s: String, in controls: [Control]) throws -> Place {
+        let n = s.split(whereSeparator: { !$0.isNumber }).compactMap { Int($0) }
+        if n.count == 1, controls.indices.contains(n[0] - 1) { return .on(controls[n[0] - 1]) }
+        guard n.count == 2, n.allSatisfy((0...1000).contains) else { throw ModelError("to must be a control's id or x,y") }
+        return .at(CGPoint(x: Screen.frame.minX + Double(n[0]) / 1000 * Screen.frame.width, y: Screen.frame.minY + Double(n[1]) / 1000 * Screen.frame.height))
+    }
+
+    /// Menu commands that sound like the task, so they needn't be hunted for.
+    private func commands() async -> [String] {
+        let dull: Set<String> = ["the", "and", "for", "with", "this", "that", "from", "into", "file", "edit", "view", "window", "help", "open", "about", "please", "can", "you", "all", "my"]
+        func words(_ s: String) -> Set<String> { Set(s.lowercased().split { !$0.isLetter }.map(String.init).filter { $0.count > 2 && !dull.contains($0) }) }
+        let want = words(said.suffix(2).joined(separator: " "))
+        guard !want.isEmpty else { return [] }
+        // Reading every menu of a big app can take a second, so what isn't ready in time is there for the next look
+        var all: [Command]?
+        Task { all = await world.menus() }
+        let end = Date().addingTimeInterval(0.25)
+        while all == nil, Date() < end { try? await Task.sleep(for: .milliseconds(5)) }
+        return (all ?? []).filter(\.enabled).map { ($0, words($0.path.components(separatedBy: " > ").dropFirst().joined(separator: " ")).intersection(want).count) }
+            .filter { $0.1 > 0 }.sorted { $0.1 > $1.1 }.prefix(8).map(\.0.line)
+    }
+
+    /// It is often too sure of itself, so being finished has to be proved: by what macOS and the apps report if they can, otherwise by a second look at the screen.
+    private func finish(_ plan: Plan, from old: Look, to now: Look, sure: Bool) async throws -> Ending? {
+        let say = plan.say
+        // Asked to send, and nothing it did looks like sending: it may have stopped at a draft, so look properly.
+        let unsent = Gate.asked(.send, in: said) && !carried.contains(.send) && !steps.contains { $0.action.action == .draw }
+        // Asked to point at something, and nothing was drawn. Drawing harms nothing, so it can simply be told to.
+        if !pointed, let s = said.last, Gate.wantsMarks(s), !steps.contains(where: { $0.action.action == .draw }) {
+            pointed = true
+            history.append("The user asked to be shown on the screen, and nothing has been drawn yet. Draw it now, on the window as it is")
+            rethink = true
+            return nil
         }
-        try await Task.sleep(for: .milliseconds(settle))
-        return nil
+        // What a page says while it is still arriving is the old page's. Once, as some never stop.
+        if !waited, now.controls.contains(where: \.loading) {
+            waited = true
+            status = "Waiting for the page…"
+            let end = Date().addingTimeInterval(5)
+            while Date() < end {
+                try await Task.sleep(for: .milliseconds(150))
+                if await !world.controls().contains(where: \.loading) { break }
+            }
+            try await hush()
+            history.append("The page was still loading, so look at what is there now")
+            return nil
+        }
+        // A result worked out before the steps ran may not be what the screen says.
+        let numbers = say.map { !$0.contains(where: \.isNumber) || grounded($0, in: now) } ?? true
+        // Every step visibly did something, or this follows a fresh look after steps that did, or it answers a question with what is there to read.
+        let proven = doubts == 0 && !balked && !unsent && numbers && (plan.steps.isEmpty ? worked || (steps.isEmpty && isQuestion && say.map { grounded($0, in: now) } == true) : sure)
+        if proven, let say { return Ending(text: say, finished: true) }
+
+        status = "Checking it worked…"
+        checking = true
+        defer { checking = false }
+        let shot = plan.steps.isEmpty ? try await old.picture!.value : try await world.capture(width: width)
+        let v = try await Model(effort: "low").check(task: task, earlier: turns, steps: history, claim: say ?? "Nothing is left to do.", controls: now.controls,
+                                                     start: (first ?? shot).jpeg, before: ((plan.steps.isEmpty ? previous : before) ?? shot).jpeg, now: shot.jpeg)
+        try await hush()
+        status = latest
+        switch v.status {
+        case .done: return Ending(text: say ?? v.say, finished: true)
+        case .impossible: return Ending(text: v.say, finished: false)
+        case .not_done:
+            doubts += 1
+            if doubts > 2 { return Ending(text: "I couldn't finish this. Still missing: \(v.missing)", finished: false) }
+            history.append("Checked the screen: probably not done. \(v.evidence) Still missing: \(v.missing)")
+            rethink = true
+            checking = false
+            if v.committed { try await ask("\(v.say) Try again?") }  // Trying again could send or buy it twice.
+            return nil
+        }
+    }
+
+    /// What the front window holds. Web pages and apps that were covered hand over their contents a moment late, and at first only their title.
+    private func contents(of window: String) async -> [Control] {
+        var found = await world.controls()
+        guard found.count < 4, world is Sim, !bare.contains(window) else { return found }
+        for _ in 0..<12 {
+            try? await Task.sleep(for: .milliseconds(120))
+            let next = await world.controls()
+            if next.count > 3, next.count == found.count { return next }
+            found = next
+        }
+        if found.count < 4 { bare.insert(window) }  // It really is that empty, so don't wait again
+        return found
+    }
+
+    /// Keeps what was read, since the next screen may cover it.
+    private func read(_ controls: [Control], in window: String) {
+        for c in controls where c.label.count >= 25 && c.role != "menu item" {
+            let line = String(c.label.prefix(700)).replacingOccurrences(of: "\n", with: " ")
+            notesRead.removeAll { $0.window == window && $0.line == line }
+            notesRead.append((window, line))
+        }
+        if notesRead.count > 60 { notesRead.removeFirst(notesRead.count - 60) }
+    }
+
+    /// What was read earlier and isn't on screen now.
+    private func recall(_ controls: [Control]) -> [String] {
+        let here = Set(controls.map { String($0.label.prefix(700)).replacingOccurrences(of: "\n", with: " ") })
+        let old = notesRead.filter { !here.contains($0.line) }.suffix(30)
+        return Dictionary(grouping: old, by: \.window).sorted { $0.key < $1.key }.map { "\($0.key): " + $0.value.map(\.line).joined(separator: " | ") }
     }
 
     /// What a step would send, pay, delete or run, whatever the model calls it.
@@ -588,12 +988,16 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         case .click, .double_click:
             let p = try? Hands.point(a)
             let under = controls.filter { c in p.map(c.frame.contains) ?? false }.min { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }
-            if let under { if !["row", "text", "field", "tab"].contains(under.role) { kind = Gate.kind(label: under.label) } }
+            if let under { if !["row", "field", "tab"].contains(under.role) { kind = Gate.kind(label: under.label) } }
             if kind == nil, under.map({ !["row", "text", "field", "tab"].contains($0.role) }) ?? true { kind = Gate.kind(label: a.target) }
+        case .menu: kind = Gate.kind(label: (a.text ?? "").components(separatedBy: ">").last ?? "")
+        case .key where ["return", "enter", "space"].contains(a.text?.lowercased()) && controls.contains { $0.onReturn && Gate.kind(label: $0.label) != nil }:
+            kind = controls.first { $0.onReturn && Gate.kind(label: $0.label) != nil }.flatMap { Gate.kind(label: $0.label) }
         case .key: kind = Gate.kind(key: a.text ?? "", window: window, typed: [.type, .fill].contains(steps.last?.action.action))
-        case .type: kind = Gate.sendsByTyping(a.text ?? "", window: window) ? .send : nil
+        case .type, .fill: kind = Gate.sendsByTyping(a.text ?? "", window: window) ? .send : nil
         default: break
         }
+        if kind == .delete, window.hasPrefix("Calculator") { return nil }  // Its Delete takes back a digit
         return kind.map { ($0, Gate.question($0, a)) }
     }
 
@@ -605,7 +1009,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         show(Note(question, lasting: true))
         history.append("Asked the user: \(question)")
         asking = true
-        defer { asking = false; removeNotes { $0.lasting } }
+        defer { asking = false; removeNotes { $0.lasting && !$0.drawn } }
         if speak { mouth.speak(question) }
         let began = Date()
         while !replied {
@@ -630,7 +1034,42 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         }
     }
 
-    func clearNotes() { removeNotes { _ in true } }
+    func clearNotes() { ink = []; removeNotes { _ in true } }
+
+    /// Draws over the user's apps, in place of what was drawn before.
+    func draw(_ new: [Ink]) {
+        erase { _ in true }
+        for var i in new {
+            if let words = i.label {
+                var n = Note(words, at: .beside(i.keepClear), lasting: true)
+                n.drawn = true
+                i.note = n.id
+                notes.append(n)
+            }
+            ink.append(i)
+        }
+        world.drew(ink)
+    }
+
+    private func erase(where gone: (Ink) -> Bool) {
+        let words = Set(ink.filter(gone).compactMap(\.note))
+        guard ink.contains(where: gone) else { return }
+        ink.removeAll(where: gone)
+        removeNotes { words.contains($0.id) }
+    }
+
+    /// Esc clears the marks. Pressing the marked thing clears its mark, and scrolling moves everything out from under them.
+    private func tidy(_ e: NSEvent) {
+        guard !ink.isEmpty, !running else { return }
+        switch e.type {
+        case .keyDown where e.keyCode == 53: erase { _ in true }
+        case .scrollWheel: erase { $0.shape != .note }
+        case .leftMouseDown:
+            let p = NSEvent.mouseLocation, top = NSScreen.screens.first?.frame.maxY ?? 0
+            erase { $0.rect.insetBy(dx: -8, dy: -8).contains(CGPoint(x: p.x, y: top - p.y)) }
+        default: break
+        }
+    }
 
     private func removeNotes(where gone: (Note) -> Bool) {
         if notes.contains(where: gone) { notes.removeAll(where: gone) }
@@ -665,7 +1104,9 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         if let m = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] e in
             let synthetic = e.cgEvent?.getIntegerValueField(.eventSourceUserData) == Hands.tag
             MainActor.assumeIsolated {
-                guard let self, self.running, !synthetic else { return }
+                guard let self, !synthetic else { return }
+                self.tidy(e)
+                guard self.running else { return }
                 if e.type == .keyDown { self.checkEscape(e) }
                 self.userDid(e.type, moved: e.type == .mouseMoved ? hypot(e.deltaX, e.deltaY) : 0)
             }
@@ -679,6 +1120,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
     private func checkEscape(_ e: NSEvent) {
         guard e.keyCode == 53 else { return }
         removeNotes { !$0.lasting }
+        erase { _ in true }
         if Date().timeIntervalSince(lastEscape) < 1 { stop("Stopped") }
         lastEscape = Date()
     }

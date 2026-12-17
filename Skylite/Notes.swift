@@ -13,6 +13,7 @@ struct Note: Identifiable, Equatable {
     var title: String?
     var lines: [String]
     var anchor = Anchor.sky
+    var drawn = false    // The words of a mark: stays as long as the mark does
     var lasting = false  // Stays until removed, like a question
 
     init(_ text: String, at anchor: Anchor = .sky, lasting: Bool = false) {
@@ -75,9 +76,10 @@ struct NoteLayout {
             fallback = tries[0]
         case .beside(let f):
             // The roomiest side first.
+            let y = f.height < 120 ? f.midY - s.height / 2 : f.minY + 28
             let sides: [(CGFloat, CGPoint)] = [
-                (bounds.maxX - f.maxX, CGPoint(x: f.maxX + gap, y: f.minY + 28)),
-                (f.minX - bounds.minX, CGPoint(x: f.minX - gap - s.width, y: f.minY + 28)),
+                (bounds.maxX - f.maxX, CGPoint(x: f.maxX + gap, y: y)),
+                (f.minX - bounds.minX, CGPoint(x: f.minX - gap - s.width, y: y)),
                 (bounds.maxY - f.maxY, CGPoint(x: f.minX + 8, y: f.maxY + gap)),
                 (f.minY - bounds.minY, CGPoint(x: f.minX + 8, y: f.minY - gap - s.height)),
             ]
@@ -113,6 +115,9 @@ struct NotesView: View {
     var body: some View {
         ZStack(alignment: .topLeading) {
             Color.clear
+            ForEach(agent.ink) { i in
+                InkView(ink: i, words: agent.notes.first { $0.id == i.note }.flatMap(sky.noteRect), plain: sky.reduceMotion).transition(.opacity)
+            }
             ForEach(agent.notes) { n in
                 if let r = sky.noteRect(n) {
                     NoteView(note: n, plain: sky.reduceMotion, contrast: sky.contrast)

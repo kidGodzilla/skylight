@@ -34,6 +34,8 @@ It always asks before paying. It asks before sending or deleting anything you di
 
 Say "remember that…" to teach it something. What it remembers and did is kept in `~/Library/Application Support/Skylight/Memory.json` on your Mac. See or clear it under History and Memory.
 
+Ask "where do I change this?" or "circle the total" and it draws on your screen. Esc clears it.
+
 To run a task on a schedule, add **Ask Skylight** to an automation in Apple's Shortcuts app.
 
 ## Build
@@ -66,13 +68,15 @@ SIGN="Developer ID Application: Name (TEAM)" NOTARY=profile package/release.sh
 The agent can run on a simulated Mac, with no mic, permissions or real clicks:
 
 ```sh
-Skylight.app/Contents/MacOS/Skylight --practice            # 44 tasks
+Skylight.app/Contents/MacOS/Skylight --practice            # 65 tasks
+Skylight.app/Contents/MacOS/Skylight --practice windows    # 19 spoken tasks on real windows, off screen. The Mac must be unlocked
+Skylight.app/Contents/MacOS/Skylight --practice away       # 19 harmless tasks in your real apps, while you are away
 Skylight.app/Contents/MacOS/Skylight --practice hearing    # Is this speech for me?
 Skylight.app/Contents/MacOS/Skylight --practice demo       # Needs demo/serve.sh running
 Skylight.app/Contents/MacOS/Skylight --practice rules      # When it must ask, wake and sleep. Needs no model
 ```
 
-These need a sushi server running, or `--own-engine`. Latest: 26 of 27, 48 of 50, 6 of 6.
+These need a sushi server running, or `--own-engine`. Latest: 65 of 65, 57 of 57 (each task three times), 19 of 19, 48 of 50, 6 of 6.
 
 ## Includes
 

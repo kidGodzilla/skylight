@@ -112,7 +112,8 @@ struct Pack: Equatable, Identifiable {
             defer { work = nil }
             if !alone, let running = await Self.answers(URL(string: "http://localhost:12345")!) {
                 (Self.base, Self.pack) = (URL(string: "http://localhost:12345")!, running)
-                return state = .ready
+                state = .ready
+                return Self.warm()
             }
             if !picked {
                 if let best = await Task.detached(operation: { Pack.best() }).value { Self.pack = best }
@@ -127,6 +128,7 @@ struct Pack: Equatable, Identifiable {
             p.executableURL = tool
             p.arguments = ["serve", "--model", pack.folder.path, "--mtp", "--kv-quant", "8", "--ctx-size", "32768", "--max-concurrent", "1",
                            "--prefix-cache-disk", "0", "--prefix-cache-mem", "4GB", "--host", "127.0.0.1", "--port", "\(ownPort)",
+                           "--no-update-check", "--log-file", "off",  // Its log would keep the start of every request on disk
                            "--parent-pid", "\(ProcessInfo.processInfo.processIdentifier)"]
             p.standardOutput = FileHandle.nullDevice
             p.standardError = errors
@@ -143,6 +145,7 @@ struct Pack: Equatable, Identifiable {
             guard !Task.isCancelled else { return p.terminate() }
             Self.base = base
             state = .ready
+            Self.warm()
             p.terminationHandler = { [weak self] q in Task { @MainActor in self?.died(q) } }
         }
     }
@@ -172,6 +175,27 @@ struct Pack: Equatable, Identifiable {
         guard let (d, _) = try? await URLSession.shared.data(for: r), let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return nil }
         let ready = (j["data"] as? [[String: Any]] ?? []).filter { $0["state"] as? String == "ready" }.compactMap { $0["id"] as? String }
         return Pack.all.first { ready.contains($0.repo) }
+    }
+
+    // MARK: Warming up
+
+    /// The fixed starts of the app's requests: each with only its system message, its schema and effort, and max_tokens 1.
+    static var openings: [Data] = []
+    private static var warming: Task<Void, Never>?
+
+    /// Has the model read the openings now, so real requests that begin with the same bytes skip them.
+    /// Happens by itself once the model is ready. Cheap to repeat, so call it again when the user starts to speak or type: it wakes the GPU too.
+    static func warm() {
+        guard warming == nil, !openings.isEmpty else { return }
+        warming = Task {
+            for o in openings {
+                var r = URLRequest(url: base.appendingPathComponent("v1/chat/completions"), timeoutInterval: 20)
+                (r.httpMethod, r.httpBody) = ("POST", o)
+                r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                _ = try? await URLSession.shared.data(for: r)
+            }
+            warming = nil
+        }
     }
 
     // MARK: Downloading
