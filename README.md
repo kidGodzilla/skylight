@@ -16,7 +16,7 @@ You need Apple silicon, macOS 26.2 or later and at least 24 GB of memory. 32 GB 
 | Memory | Model | Download |
 |---|---|---|
 | 32 GB or more | Qwen4 35B, 4 bit | 61 GB |
-| 24 GB | Qwen4 35B, 3 bit | 57 GB |
+| 24 GB | Qwen4 35B, 2.25 bit | 54 GB |
 
 If you use [sushi](https://github.com/beamivalice/sushi), Skylight shares its model folder and any server already running, so nothing downloads twice. The scores below are for the 4 bit model.
 
@@ -26,6 +26,7 @@ If you use [sushi](https://github.com/beamivalice/sushi), Skylight shares its mo
 - Say "stop listening" to send it to sleep and "Hey Skylight" to wake it. The mic stays on while it sleeps. Caps Lock twice, or ⌥S, does both.
 - Say "turn off the microphone" for silence. Only the notch, its menu or those keys turn it back on.
 - Right-click the notch for the mic, history, demo, settings and quit.
+- Switch on Claude or Codex in settings, then say “Ask Claude how …”. The answer shows in Skylight. This sends your question, and selected text if you mention it, to them through the `claude` or `codex` command you already have. Off until you switch it on.
 - Move the mouse to take over. Press Esc twice to stop.
 
 It uses your calendar, reminders, contacts, files and Shortcuts directly, and asks macOS for access the first time. Everything else it does by clicking.

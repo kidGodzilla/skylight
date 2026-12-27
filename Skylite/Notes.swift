@@ -15,6 +15,7 @@ struct Note: Identifiable, Equatable {
     var anchor = Anchor.sky
     var drawn = false    // The words of a mark: stays as long as the mark does
     var lasting = false  // Stays until removed, like a question
+    var kept = false     // Stays until Esc or the next task, like a long answer
 
     init(_ text: String, at anchor: Anchor = .sky, lasting: Bool = false) {
         (lines, self.anchor, self.lasting) = ([text], anchor, lasting)
@@ -22,6 +23,21 @@ struct Note: Identifiable, Equatable {
 
     init(_ lines: [String], title: String? = nil, at anchor: Anchor = .sky) {
         (self.lines, self.title, self.anchor) = (lines, title, anchor)
+    }
+
+    /// An answer from Claude or Codex, cut to what fits in `height`. All of it is in the history.
+    static func answer(_ text: String, from name: String, height: CGFloat) -> Note {
+        func note(_ s: String) -> Note {
+            var n = Note(s.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }, title: name)
+            n.kept = true
+            return n
+        }
+        let rest = "…\nThe rest is in History and Memory."
+        if text.count < 3000, NoteLayout.size(note(text)).height <= height { return note(text) }
+        var fits = 0, over = min(text.count, 3000)
+        while over - fits > 1 { let mid = (fits + over) / 2; if NoteLayout.size(note(text.prefix(mid) + rest)).height <= height { fits = mid } else { over = mid } }
+        let part = text.prefix(fits)
+        return note((part.lastIndex(where: \.isWhitespace).map { part[..<$0] } ?? part) + rest)
     }
 
     /// About 200 words a minute, plus time to find it.

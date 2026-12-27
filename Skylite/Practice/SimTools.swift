@@ -11,6 +11,7 @@ import AVFoundation
     let memory = Memory(file: nil)
     var disks = ["Skylight", "Backup"], volume = 50, muted = false, brightness = 70, locked = false, media = "paused", clipboard = "", selected = "", opened: [String] = [], timers: [String] = [], quit: [String] = []
     private var things: [Thing] = []
+    private var mixup = Mixup()
     weak var sim: Sim!
 
     init() {
@@ -41,6 +42,9 @@ import AVFoundation
 
     func use(_ a: Action, now: Date) throws -> String {
         let text = a.text ?? ""
+        if let t = a.tool, [.calendar_move, .calendar_delete, .reminders_done].contains(t) {
+            try mixup.check(a, titles: things.map { switch $0 { case .event(let s), .reminder(let s): s; case .file: nil } })
+        }
         switch a.tool {
         case .calendar_list:
             let (f, t) = When.span(a.from, a.to, now: now), some = events.filter { $0.start < t && $0.end > f && (text.isEmpty || $0.title.localizedCaseInsensitiveContains(text)) }.sorted { $0.start < $1.start }

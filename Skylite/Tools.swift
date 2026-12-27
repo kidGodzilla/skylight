@@ -28,10 +28,31 @@ enum Tool: String, Codable, CaseIterable {
     """
 }
 
+/// Catches a step that takes the wrong number from a list: the model says “move design review” and gives the number of the budget call.
+struct Mixup {
+    private var warned: Set<String> = []
+
+    /// Refuses once. The same step sent again goes through, as the note may just have been about another one.
+    mutating func check(_ a: Action, titles: [String?]) throws {
+        guard let i = a.item, titles.indices.contains(i - 1), let own = titles[i - 1], !Self.names(a.left, own),
+              let j = titles.lastIndex(where: { $0.map { Self.names(a.left, $0) } ?? false }), let other = titles[j],
+              warned.insert("\(a.tool?.rawValue ?? "") \(own) \(a.left)").inserted else { return }
+        throw ModelError("nothing changed: [\(i)] is “\(own.prefix(80))”, and “\(other.prefix(80))” is [\(j + 1)]. Use the right number, or send this again if [\(i)] is meant")
+    }
+
+    /// Whether every word of the title is in the note.
+    static func names(_ note: String, _ title: String) -> Bool {
+        func words(_ s: String) -> Set<String> { Set(s.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }) }
+        let t = words(title)
+        return !t.isEmpty && t.isSubset(of: words(note))
+    }
+}
+
 /// Runs tools on the real Mac. Everything it lists gets a number the model can refer to.
 @MainActor final class Tools {
     private enum Thing { case event(EKEvent), reminder(EKReminder), file(URL) }
     private var things: [Thing] = []
+    private var mixup = Mixup()
     private let store = EKEventStore()
     private let memory: Memory
     private let home: URL
@@ -67,6 +88,9 @@ enum Tool: String, Codable, CaseIterable {
         guard let tool = a.tool else { throw ModelError("tool is missing") }
         let text = a.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         func need() throws -> String { if text.isEmpty { throw ModelError("text is missing") }; return text }
+        if [.calendar_move, .calendar_delete, .reminders_done].contains(tool) {
+            try mixup.check(a, titles: things.map { switch $0 { case .event(let e): e.title; case .reminder(let r): r.title; case .file: nil } })
+        }
         switch tool {
         case .calendar_list: return try await events(a, text)
         case .calendar_add:

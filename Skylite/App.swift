@@ -112,6 +112,7 @@ import SwiftUI
     }
 
     func applicationWillTerminate(_ n: Notification) {
+        agent?.stop("Quit")  // Takes a running claude or codex with it
         Engine.shared.stop()
         if demo != nil { Demo.forgetSettings() }
     }

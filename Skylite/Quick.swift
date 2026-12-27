@@ -6,12 +6,14 @@ enum Quick {
     struct Plan {
         var actions: [Action]
         var say: String  // Empty: whatever the last tool answered
+        var ask: Ask? = nil  // For Claude or Codex, and then there is nothing else
     }
 
     /// `apps`: every app that can be opened. `windows`: those on screen, front first, named as in `Windows.names`. `last`: the last thing done for the request before.
     static func plan(_ text: String, apps: [String], windows: [String], front: String) -> Plan? { plan(text, apps: apps, windows: windows, front: front, now: Date()) }
 
-    static func plan(_ text: String, apps: [String], windows: [String], front: String, now: Date, last: Action? = nil) -> Plan? {
+    static func plan(_ text: String, apps: [String], windows: [String], front: String, now: Date, last: Action? = nil, asks: Set<Advisor> = []) -> Plan? {
+        if let a = ask(text, of: asks) { return Plan(actions: [], say: "", ask: a) }
         let t = text.replacingOccurrences(of: "’", with: "'").replacingOccurrences(of: "‘", with: "'").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty, t.count <= 240, !t.contains("\n") else { return nil }
         var r = Reader(apps: apps, windows: windows, front: front, now: now, last: last)
@@ -460,6 +462,67 @@ enum Quick {
         guard let dictionary else { return true }
         func listed(_ s: String) -> Bool { dictionary.range(of: Data("\n\(s)\n".utf8)) != nil }
         return listed(w) || (w.hasSuffix("s") && listed(String(w.dropLast()))) || (w.hasSuffix("ed") && listed(String(w.dropLast(2))))
+    }
+}
+
+// MARK: Asking Claude or Codex
+
+extension Quick {
+    struct Ask: Equatable { var who: Advisor, question: String, selection = false }
+
+    /// How a question starts. Anything else after the name may be a surname, a place or a person's errand.
+    private static let opens = #"^(?:please )?(?:(?:what|who|when|where|why|how|which|that)(?:'s|'re)?|whose|is|isn't|are|aren't|was|were|do|does|did|can|could|should|would|will|has|have|if|whether|about|for(?! me\b)|"# + thinks + #")\b.*\w"#
+    /// What it can do with words alone. The rest needs the Mac.
+    private static let thinks = "explain|describe|define|compare|suggest|recommend|brainstorm|tell me|teach me|give me|list|name|come up with|help me (?:understand|think|decide|choose|pick|figure out|work out)|think of|convert|calculate|estimate|work out|figure out|spell|write|draft|outline|find out|look up|check (?:if|whether)|" + reads
+    private static let reads = "translate|summari[sz]e|proofread|rewrite|rephrase|reword|improve|shorten|simplify|correct"
+    private static let selected = #"\b(?:the|this|my) (?:selected|highlighted) (?:text|words?|sentences?|paragraphs?|passage|part|code)\b|\bthis text\b|\b(?:my|this) (?:text )?selection\b(?! (?:of|process|criteria)\b)|\b(?:the text|what) (?:i|i've|i have) (?:just )?(?:selected|highlighted)\b"#
+
+    /// “Ask Claude how …”: the question word for word, and whole, as “and” and “then” belong to it.
+    static func ask(_ text: String, of on: Set<Advisor>) -> Ask? {
+        guard !on.isEmpty, text.count <= 4000 else { return nil }
+        let whole = cut(polite, text.trimmingCharacters(in: .whitespacesAndNewlines)), name = "(claude?|codex|code x)"
+        var who = "", q = "", free = false
+        if let g = all("ask " + name + #"(?:\s*([:,])\s*|\s+)([\s\S]+)"#, whole) { (who, q, free) = (g[1], g[3], g[2] == ":") }
+        else if let g = all("what (?:does|do|would) " + name + #" think (?:of|about) [\s\S]+"#, whole) { (who, q, free) = (g[1], whole, true) }
+        guard let to = who.isEmpty ? nil : who.lowercased().hasPrefix("cl") ? Advisor.claude : .codex, on.contains(to) else { return nil }
+        if !free, let g = all(#"to ([\s\S]+)"#, q) {
+            guard has("^(?:" + thinks + #")\b"#, g[1]) else { return nil }
+            q = g[1]
+        }
+        // From here on only a copy is looked at
+        var s = q.replacingOccurrences(of: "’", with: "'").replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+        guard has(free ? #"\w\W+\w"# : opens, s), s.split(separator: " ").count > 1 else { return nil }
+        s = s.replacingOccurrences(of: #"“[^”]*”|"[^"]*""#, with: "“”", options: .regularExpression)
+        let how = has(#"^(?:how|why|where|can|could|is there|what's the (?:best|easiest|fastest) way)\b"#, s), selection = has(selected, s)
+        if selection, how { return nil }  // “How do I copy the selected text in Vim?” is about any text
+        s = cut(selected, s)
+        guard !person(s), !unseen(s, how: how, given: selection), !(how ? moreHow(s) : more(s)) else { return nil }
+        return Ask(who: to, question: q, selection: selection)
+    }
+
+    /// Someone called Claude, asked about someone else.
+    private static func person(_ s: String) -> Bool { has(#"^\W*(?:[\w']+ ){0,2}(?:he|she|he's|she's|he'd|she'd|his|her|him|they're)\b"#, s) }
+
+    /// Speaks of something only on this Mac.
+    private static func unseen(_ s: String, how: Bool, given: Bool) -> Bool {
+        if has(#"\bthis\b(?! (?:week|weekend|month|year|morning|afternoon|evening|summer|winter|spring|fall|autumn|season|quarter|decade|century)\b)|\bthese\b(?! days\b)|\bthose\b(?! (?:who|that|with)\b)|\bhere\b|\bhere's\b"#, s) { return true }
+        // Mostly “that” only joins (“the film that won”, “is it true that”)
+        if has(#"^that\b|\bthat(?:'s)?(?=\W*$|[,;:?!.])|\bthat (?:page|text|error|message|email|file|window|tab|code|one|thing|link|article|picture|image|word|sentence|paragraph|bug|line)\b|\b(?:is|are|was|do|does|did|can|could|will|would|should|explain|describe|define|about|of|fix|like|to|with|for|in|on|from|what|why|how|where|when|translate|summari[sz]e|proofread|rewrite|rephrase|improve|shorten|simplify|correct|compare|mean|means) that\b"#, s) { return true }
+        if has(#"\bon ?screen\b|\b(?:my|the) screen (?:says?|shows?)\b|\b(?:on|in) (?:my|the) (?:screen|display|front|window|page|tab)\b|\bi'm (?:looking at|seeing|reading|working on|writing)\b|\bi am (?:looking at|seeing|reading|working on|writing)\b|\bi (?:just )?(?:copied|pasted|opened|wrote)\b|\bthe (?:open|current|front) (?:page|tab|file|document|window|email|app)\b|\b(?:above|below|attached)\W*$"#, s) { return true }
+        if !how, has(#"\bmy (?:\w+ )?(?:calendar|inbox|e?mails?|messages?|reminders|notes?|files?|folders?|desktop|downloads|documents?|screen|clipboard|contacts|photos|tabs?|browser|page|repo|repository|code|project|tests?|essay|draft|presentation|spreadsheet)\b|\b(?:the|my) clipboard\b"#, s) { return true }
+        if has("^(?:" + thinks + #"|about|for|if|whether) (?:it|them)\b|^(?:what|why|how|where) (?:it|they) (?:means?|says?|does|do|is|are)\b"#, s) { return true }
+        return !given && has("^(?:" + reads + ") (?:the|my|our|its?|everything|all)\\b", s)
+    }
+
+    /// Wants something done on the Mac as well, or somewhere else.
+    private static func more(_ s: String) -> Bool {
+        if has(#"\b(?:and|then) (?:then |also )?(?:send|paste|type|put|save|copy|e?mail|text|post|add|open|read|write|insert|forward|share|play|do) (?:it|that|them|the (?:answer|result|reply|response)|what)\b"#, s) || moreHow(s) { return true }
+        if has(#"\b(?:and|then) (?:then |also )?(?:open|quit|close|launch|minimi[sz]e|maximi[sz]e|switch to|go to|mute|unmute|pause) "#, s) { return true }
+        return has(#"^(?:if|whether|about|for|write|draft|tell me|find out)\b.* (?:in|into|on|via|over|using) (?:the |my |a |an )?(?:new )?(?:slack|messages|imessage|mail|gmail|e-?mail|outlook|teams|discord|whatsapp|telegram|signal|notes|pages|word|textedit|xcode|cursor|terminal|browser|chrome|safari|app|chat|note|document)\W*$"#, s)
+    }
+    private static func moreHow(_ s: String) -> Bool {
+        has(#"[.?!;] +(?:(?:and|then|also|now|please|after that)[, ]+)*(?:open|quit|close|launch|minimi[sz]e|maximi[sz]e|switch to|go to|mute|unmute|pause|scroll|click|paste|type|send|e?mail|text|remind me|set a|ask|save|copy|turn)\b"#, s)
+            || has(#"\bin (?:a|the) new (?:chat|conversation|thread|session)\b|\bin the (?:(?:claude|codex|chatgpt) )?app\b|\bask (?:claude|codex|chatgpt|gemini)\b"#, s)
     }
 }
 

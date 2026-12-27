@@ -268,6 +268,15 @@ struct Island: View {
             pick("Width", [768, 1024, 1512], agent.width) { agent.width = $0 }
             pick("Thinking", ["auto", "off", "low", "high"], agent.effort) { agent.effort = $0 }
             pick("Settle", [0, 100, 250, 500, 1000], agent.settle) { agent.settle = $0 }
+            if !agent.advisors.isEmpty {
+                HStack(spacing: 4) {
+                    Text("Ask").font(.system(size: 12)).foregroundStyle(dim).frame(width: 66, alignment: .leading)
+                    ForEach(agent.advisors, id: \.self) { a in
+                        Button(a.name) { agent.toggle(a) }.buttonStyle(Chip(on: agent.isOn(a))).help("“Ask \(a.name) how …” sends the question to \(a.name)")
+                    }
+                }
+                .padding(.horizontal, 18)
+            }
             HStack(spacing: 6) {
                 Button("Speak") { agent.speak.toggle(); agent.objectWillChange.send() }.buttonStyle(Chip(on: agent.speak))
                 Button("Dry run") { agent.dryRun.toggle(); agent.objectWillChange.send() }.buttonStyle(Chip(on: agent.dryRun))
@@ -277,6 +286,7 @@ struct Island: View {
             .padding(.horizontal, 14)
         }
         .padding(.bottom, 16)
+        .onAppear { agent.findAdvisors() }
     }
 
     private func pick<T: Hashable>(_ name: String, _ options: [T], _ value: T, set: @escaping (T) -> Void) -> some View {

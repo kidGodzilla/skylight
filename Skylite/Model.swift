@@ -168,12 +168,17 @@ struct Plan {
 
     /// Picks out each step as soon as its last brace arrives, so it can be taken while the rest is still being written.
     struct Reader {
-        private var depth = 0, quoted = false, escaped = false, object: [UInt8] = []
+        private var depth = 0, quoted = false, escaped = false, object: [UInt8] = [], opening: [UInt8] = []
+        /// What the reply said is left to do. It comes before the steps.
+        private var left: String {
+            struct Head: Decodable { var left: String? }
+            return (try? JSONDecoder().decode(Head.self, from: Data(opening + Array("]}".utf8))))?.left ?? ""
+        }
         /// nil stands for a step that can't be taken on its own yet.
         mutating func add(_ text: String) -> [Action?] {
             var found: [Action?] = []
             for b in text.utf8 {
-                if depth >= 3 { object.append(b) }
+                if depth >= 3 { object.append(b) } else if depth == 1 || (depth == 0 && b == UInt8(ascii: "{")) { opening.append(b) }
                 if quoted {
                     if escaped { escaped = false } else if b == UInt8(ascii: "\\") { escaped = true } else if b == UInt8(ascii: "\"") { quoted = false }
                     continue
@@ -188,7 +193,7 @@ struct Plan {
                     guard depth == 2, b == UInt8(ascii: "}") else { continue }
                     let m = try? JSONDecoder().decode(Wire.Move.self, from: Data(object))
                     if m?.action == .done { continue }
-                    found.append(m.flatMap { $0.action == .ask && $0.text == nil ? nil : Plan.action($0, left: "", say: nil) })
+                    found.append(m.flatMap { $0.action == .ask && $0.text == nil ? nil : Plan.action($0, left: left, say: nil) })
                 default: break
                 }
             }

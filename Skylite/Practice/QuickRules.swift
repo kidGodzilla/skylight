@@ -133,6 +133,24 @@ extension Practice {
         let bar = [thing("button", "Archive"), thing("button", "Send"), thing("button", "Allow"), thing("tab", "News"), thing("button", "News"), thing("link", "Edit"), thing("link", "Edit"), thing("button", "Save As…"), thing("text", "Archive")]
         for (q, want) in [("Click Archive.", "Archive"), ("Okay, press the archive button please", "Archive"), ("Click save as", "Save As…"), ("Click the News tab", "News"), ("Click News", nil), ("Click Edit", nil), ("Click Send", nil), ("Click Allow", nil), ("Click Archive and then send it", nil), ("Click it", nil), ("Hit the road", nil), ("Don't click Archive", nil), ("Archive", nil)] as [(String, String?)] { let got = Quick.spot(q, in: bar)?.label; check("press “\(q)”: \(got ?? "left to the model")", got == want) }
         for (q, want) in [("Scroll down", true), ("Open Mail", true), ("Next tab", true), ("Close the tab", false), ("Undo", false), ("Volume up", false), ("Search the web for cats", false), ("Minimize Xcode", false)] { check("early “\(q)”", (Quick.plan(q, apps: apps, windows: windows, front: windows[0]).map(Quick.harmless) ?? false) == want) }
+        func mixed(_ note: String, _ item: Int, _ titles: [String?], twice: Bool = false) -> Bool {
+            var m = Mixup()
+            let a = Action(left: note, action: .use, tool: .calendar_move, target: "", risky: false, item: item)
+            if twice { try? m.check(a, titles: titles) }
+            do { try m.check(a, titles: titles); return false } catch { return true }
+        }
+        let two = ["Design review", "Budget call"]
+        check("the wrong event", mixed("Move design review to 11:00", 2, two))
+        check("the right event", !mixed("Move design review to 11:00", 1, two))
+        check("sent again, it goes through", !mixed("Move design review to 11:00", 2, two, twice: true))
+        check("both named", !mixed("Move design review after budget call", 1, two) && !mixed("Move design review after budget call", 2, two))
+        check("none named", !mixed("Move it to 11:00", 2, two) && !mixed("", 2, two) && !mixed("Move design review", 9, two))
+        check("part of a word isn't the title", !mixed("Move the reviewer lunch", 2, ["Review", "Lunch with Kate"]))
+        check("the same title twice", !mixed("Move standup to 9", 1, ["Standup", "Standup"]))
+        var reader = Plan.Reader()
+        let early = [#"{"left":"Move “A” [to] \"11\"","ste"#, #"ps":[{"action":"use","tool":"calendar_move","item":2},"#, #"{"action":"wait"}],"say":"x"}"#].flatMap { reader.add($0) }
+        check("early steps carry the note", early.count == 2 && early.allSatisfy { $0?.left == #"Move “A” [to] "11""# })
+        check("files don't count", !mixed("Delete dentist", 2, [nil, "Lunch"]))
         print("TOOLS \(right)/\(total)")
     }
 

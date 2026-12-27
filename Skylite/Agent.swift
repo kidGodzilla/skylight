@@ -13,6 +13,7 @@ struct Step: Identifiable {
 struct Ending {
     var text: String
     var finished: Bool
+    var from: String? = nil  // Claude or Codex, whose words these are
 }
 
 /// What the loop is doing, for the interface.
@@ -53,10 +54,15 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
     @Published private(set) var ink: [Ink] = []
 
     @AppStorage var width: Int
-    @AppStorage var effort: String { didSet { Engine.openings = Model.openings(effort: effort); Engine.warm() } }
+    @AppStorage var effort: String { didSet { let e = effort; Engine.openings = { Model.openings(effort: e) }; Engine.warm() } }
     @AppStorage var settle: Int
     @AppStorage var speak: Bool
     @AppStorage var dryRun: Bool
+    @AppStorage var askClaude: Bool
+    @AppStorage var askCodex: Bool
+    @Published var advisors: [Advisor] = []  // Those installed
+    var consult: (Advisor, String) async throws -> String = { try await $0.ask($1) }
+    private var consulting: Date?  // Since when it waits for an answer from one. The user can use the Mac meanwhile
 
     var beforeRun: () -> Void = {}
 
@@ -139,11 +145,16 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         _settle = AppStorage(wrappedValue: 250, "settle", store: store)
         _speak = AppStorage(wrappedValue: false, "speak", store: store)
         _dryRun = AppStorage(wrappedValue: false, "dryRun", store: store)
+        _askClaude = AppStorage(wrappedValue: false, "askClaude", store: store)
+        _askCodex = AppStorage(wrappedValue: false, "askCodex", store: store)
+        if demo { advisors = Advisor.allCases }
+        if demo || practice { consult = { a, _ in throw ModelError("\(a.name) is never asked in practice") } }
         guard !demo, !practice else { return }
+        findAdvisors()
         ears.onPartial = { [weak self] in
             guard self?.typing == false else { return }
             self?.input = Wake.request(in: $0) ?? $0
-            if !$0.isEmpty, self?.running == false, self?.aside == false { self?.clearNotes(); self?.prime() }  // The last answer makes way.
+            if !$0.isEmpty, self?.running == false, self?.aside == false { self?.clearNotes(answers: false); self?.prime() }  // The last answer makes way.
         }
         ears.onUtterance = { [weak self] in if self?.typing == false { self?.hear($0, whole: $1) } }
         ears.onCalled = { [weak self] in self?.called = Date(); self?.asleep = false }
@@ -169,7 +180,8 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
             modelLoading = s != .ready
             if case .failed(let why) = s, !running { (status, phase) = (why, .error) }
         }.store(in: &bag)
-        Engine.openings = Model.openings(effort: effort)
+        let e = effort
+        Engine.openings = { Model.openings(effort: e) }
         watchUser()
         HotKey.install { [weak self] in self?.toggleListening() }
         Self.main = self
@@ -187,7 +199,46 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
     }
 
     /// A spoken request nothing has been done for yet. More speech belongs to it.
-    private var canExtend: Bool { (spoken && running && !acted && !asking) || (judging > 0 && !running) }
+    private var canExtend: Bool { (spoken && running && !acted && !asking && (consulting.map { Date().timeIntervalSince($0) < 4 } ?? true)) || (judging > 0 && !running) }
+
+    // MARK: Claude and Codex
+
+    func isOn(_ a: Advisor) -> Bool { a == .claude ? askClaude : askCodex }
+    func toggle(_ a: Advisor) {
+        if a == .claude { askClaude.toggle() } else { askCodex.toggle() }
+        objectWillChange.send()
+    }
+    /// Again whenever the settings open, as one may have just been installed.
+    func findAdvisors() {
+        guard !demo, !practice else { return }
+        Task { let found = await Advisor.installed(); if found != advisors { advisors = found } }
+    }
+
+    /// What can be done without the model, as things are now.
+    private func quick(_ text: String, now: Date = Date(), after last: Action? = nil) -> Quick.Plan? {
+        Quick.plan(text, apps: Quick.apps(in: world), windows: world.names(at: nil), front: world.name(), now: now, last: last, asks: Set(advisors.filter(isOn)))
+    }
+
+    /// “Ask Claude how …”. Whatever happens, the local model stays out of it.
+    private func advice(on text: String) async throws -> Ending? {
+        guard let a = quick(text)?.ask else { return nil }
+        let doing = "Asking \(a.who.name)" + (a.selection ? " about the selected text" : "")
+        if dryRun { return Ending(text: "Dry run: \(doing)", finished: true) }
+        unlikely()
+        (status, caption, consulting) = (doing, doing, Date())
+        defer { consulting = nil }
+        var question = a.question
+        if a.selection {
+            guard let s = try? await world.perform(Action(left: "", action: .use, tool: .selection, target: "", risky: false)) else {
+                try Task.checkCancellation()
+                throw ModelError("No text is selected, or this app doesn't share it.")
+            }
+            question += "\n\n" + s
+        }
+        let answer = try await consult(a.who, question)
+        try await hush()
+        return Ending(text: answer, finished: true, from: a.who.name)
+    }
 
     /// People nearby are talking to each other, so there is no point waiting for them to finish.
     private var aside: Bool { overheard.last.map { Date().timeIntervalSince($0.at) < 15 } ?? false }
@@ -250,6 +301,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
             return take(text, whole: nil)
         }
         let full = whole != nil && (!running || (spoken && !acted && !asking)) ? whole! : text
+        if !running, judging == 0, !aside, quick(full)?.ask != nil { return take(full, whole: nil) }
         if judging == 0 {  // Plain cases need no model
             switch meant(full) {
             case .yes: overheard = []; return take(full, whole: whole)
@@ -257,7 +309,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
             case .unsure: break
             }
         }
-        if !running, judging == 0, !aside, !Quick.everyday(text), Quick.plan(text, apps: Quick.apps(in: world), windows: world.names(at: nil), front: world.name()) != nil { return take(text, whole: nil) }
+        if !running, judging == 0, !aside, !Quick.everyday(text), quick(text) != nil { return take(text, whole: nil) }
         let late = checking, earlier = judge, stopped = halt
         judging += 1
         if !asking, phase == .thinking { current?.cancel() }  // Frees the model to judge this at once.
@@ -301,7 +353,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
     /// “Scroll down” needn't wait to see whether more follows.
     private func atOnce(_ text: String) -> Bool {
         guard !running, !asleep, judging == 0, !dryRun, Phrase.of(text) == .closed, !Quick.everyday(text),
-              let p = Quick.plan(text, apps: Quick.apps(in: world), windows: world.names(at: nil), front: world.name()), Quick.harmless(p) else { return false }
+              let p = quick(text), Quick.harmless(p) else { return false }
         submit(text)
         spoken = running
         hasty = (Self.letters(text), Date())
@@ -314,6 +366,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         guard !asleep || request != nil, !typing else { return }
         if let request, !request.isEmpty, justCalled || Wake.opens(text) { return likely(request) }
         if justCalled { return likely(text) }
+        if !running, !aside, quick(text)?.ask != nil { return }  // Surely for us, and nothing to think about
         switch meant(text) {
         case .yes: if !atOnce(text) { likely(text) }
         case .no: break
@@ -335,6 +388,11 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
     private func take(_ text: String, whole: String?) {
         if let whole, spoken, running, !acted, !asking {
             input = ""
+            if consulting != nil {  // They hadn't finished the question
+                (upNext, latest, status) = (whole, whole, whole)
+                work?.cancel()
+                return
+            }
             restated = whole
             (latest, status) = (text, text)
             current?.cancel()
@@ -361,7 +419,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
                 answer = text
                 said.append(text)
                 replied = true
-            } else if checking {  // The old request is over, so this is the next one.
+            } else if checking || consulting != nil {  // The old request is over, so this is the next one.
                 upNext = text
                 (latest, status) = (text, text)
                 work?.cancel()
@@ -434,7 +492,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         guard !running, judging == 0, practice || Engine.shared.isReady, practice || CGPreflightScreenCaptureAccess() else { return }
         let task = pinned(text.trimmingCharacters(in: .whitespacesAndNewlines), to: world.name())
         guard ahead?.task != task else { return }
-        guard Quick.plan(text, apps: Quick.apps(in: world), windows: world.names(at: nil), front: world.name()) == nil else { return }  // Needs no thought
+        guard quick(text) == nil else { return }  // Needs no thought
         ahead?.work.cancel(); ahead?.feed.cancel()
         world.seek(text)
         let feed = Feed()
@@ -484,7 +542,8 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         work = Task {
             var final: Ending?
             do {
-                final = try await instantly(text, after: lastDone)
+                final = try await advice(on: text)
+                if final == nil { final = try await instantly(text, after: lastDone) }
                 if final == nil { final = try await loop() }
             } catch {
                 if !Task.isCancelled { status = error.localizedDescription; phase = .error }
@@ -492,8 +551,8 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
             aim = nil
             running = false
             removeNotes { $0.lasting && !$0.drawn }
-            turns.append(Turn(request: task, steps: history, outcome: final.map { ($0.finished ? "" : "Not finished. ") + $0.text }
-                              ?? (upNext == nil ? status : "Looked finished, but the user moved on before it was checked.")))
+            turns.append(Turn(request: task, steps: history, outcome: final.map { ($0.finished ? "" : "Not finished. ") + ($0.from.map { "\($0) answered: " } ?? "") + ($0.from == nil ? $0.text : String($0.text.prefix(600))) }
+                              ?? (upNext == nil ? status : steps.isEmpty ? "The user moved on." : "Looked finished, but the user moved on before it was checked.")))
             if turns.count > 20 { turns.removeFirst() }
             memory.note(Memory.Record(at: Date(), request: said.first ?? task, steps: steps.filter { ![.done, .wait, .ask].contains($0.action.action) }.map(\.action.record), outcome: final?.text ?? status, finished: final?.finished ?? false))
             if let next = upNext { return start(next) }
@@ -503,7 +562,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
             }
             status = final.text
             phase = final.finished ? .done : .error
-            if final.finished, !steps.allSatisfy({ [.key, .scroll, .type].contains($0.action.action) }) || steps.isEmpty { show(Note(final.text)) }
+            if final.finished, !steps.allSatisfy({ [.key, .scroll, .type].contains($0.action.action) }) || steps.isEmpty { show(final.from.map { Note.answer(final.text, from: $0, height: Screen.frame.height * 0.6) } ?? Note(final.text)) }
             if speak { mouth.speak(final.text) }
         }
     }
@@ -512,7 +571,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
     private func instantly(_ text: String, after previous: Action?) async throws -> Ending? {
         if let e = try await press(text) { return e }
         guard history.isEmpty else { return nil }
-        guard !dryRun, let plan = Quick.plan(text, apps: Quick.apps(in: world), windows: world.names(at: nil), front: world.name(), now: world.now, last: previous), !(world.demo && plan.actions.contains { $0.action == .use }) else { return nil }
+        guard !dryRun, let plan = quick(text, now: world.now, after: previous), !(world.demo && plan.actions.contains { $0.action == .use }) else { return nil }
         acted = true
         phase = .acting
         let quick = Task { try await Quick.run(plan, on: world) { [weak self] in self?.caption = $0.caption } as Quick.Outcome? }
@@ -1181,14 +1240,14 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
     /// Writes words on the screen. They fade after a reading time, on Esc, or when the next task starts.
     func show(_ note: Note) {
         notes.append(note)
-        guard !note.lasting else { return }
+        guard !note.lasting, !note.kept else { return }
         Task {
             try? await Task.sleep(for: .seconds(note.readingTime))
             removeNotes { $0.id == note.id }
         }
     }
 
-    func clearNotes() { ink = []; removeNotes { _ in true } }
+    func clearNotes(answers: Bool = true) { ink = []; removeNotes { answers || !$0.kept } }
 
     /// Draws over the user's apps, in place of what was drawn before.
     func draw(_ new: [Ink]) {
@@ -1214,6 +1273,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
 
     /// Esc clears the marks. Pressing the marked thing clears its mark, and scrolling moves everything out from under them.
     private func tidy(_ e: NSEvent) {
+        if e.type == .keyDown, e.keyCode == 53, !running { dismissAnswer() }
         guard !ink.isEmpty, !running else { return }
         switch e.type {
         case .keyDown where e.keyCode == 53: erase { _ in true }
@@ -1223,6 +1283,12 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
             erase { $0.rect.insetBy(dx: -8, dy: -8).contains(CGPoint(x: p.x, y: top - p.y)) }
         default: break
         }
+    }
+
+    private func dismissAnswer() {
+        guard notes.contains(where: \.kept) else { return }
+        mouth.stop()
+        removeNotes { $0.kept }
     }
 
     private func removeNotes(where gone: (Note) -> Bool) {
@@ -1273,6 +1339,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
 
     private func checkEscape(_ e: NSEvent) {
         guard e.keyCode == 53 else { return }
+        dismissAnswer()
         removeNotes { !$0.lasting }
         erase { _ in true }
         if Date().timeIntervalSince(lastEscape) < 1 { stop("Stopped") }
@@ -1280,7 +1347,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
     }
 
     func userDid(_ type: NSEvent.EventType, moved: Double = 0) {
-        guard running, Date() > ignoreUserUntil else { return }
+        guard running, consulting == nil, Date() > ignoreUserUntil else { return }
         let gap = Date().timeIntervalSince(lastUserInput)
         lastUserInput = Date()
         switch type {

@@ -64,17 +64,23 @@ import AppKit
         let only = option("--practice").flatMap { $0.hasPrefix("--") ? nil : $0.split(separator: ",").map(String.init) }
         if only == ["download"] { return await download() }
         if let i = args.firstIndex(of: "--server"), args.indices.contains(i + 1), let u = URL(string: args[i + 1]) { Engine.base = u }
+        if let gb = option("--as").flatMap(Int.init) { Pack.installedMemory = gb }  // As if this Mac had less memory
         if args.contains("--own-engine") {  // The copy of the model server this app would start itself
             let engine = Engine(ownPort: 12000 + Int(ProcessInfo.processInfo.processIdentifier) % 300, alone: true), start = Date()  // Not one that an earlier run is still letting go of
-            Engine.openings = Model.openings(effort: option("--effort") ?? "auto")
-            engine.start()
+            let effort = option("--effort") ?? "auto"
+            Engine.openings = { Model.openings(effort: effort) }
+            if let want = option("--pack") {  // Another size of the model, like 2.25bpw
+                guard let p = Pack.all.first(where: { $0.repo.hasSuffix("-" + want) }) else { return print("ENGINE FAILED no pack called \(want)") }
+                engine.choose(p)
+            } else { engine.start() }
             do { try await engine.waitUntilReady() } catch { return print("ENGINE FAILED \(error.localizedDescription)") }
-            print("ENGINE READY \(Engine.base) in \(String(format: "%.1f", Date().timeIntervalSince(start)))s with \(Engine.tool?.path ?? "")")
+            print("ENGINE READY \(Engine.pack.name) \(Engine.base) in \(String(format: "%.1f", Date().timeIntervalSince(start)))s with \(Engine.tool?.path ?? "")")
         }
         if let i = args.firstIndex(of: "real") { return await real(args[(i + 1)...].prefix { !$0.hasPrefix("--") }.map { $0 }) }
         if only == ["hearing"] { return await hearing() }
         if only == ["aim"] { return await aiming() }
-        if only == ["rules"] { return rules() }
+        if only == ["rules"] { rules(); return await askRules() }
+        if only == ["ask"] { return await ask(args) }
         if args.contains("away") { return await away((option("away") ?? "--").hasPrefix("--") ? [] : option("away")!.split(separator: ",").map(String.init), idle: Double(option("--idle") ?? "") ?? 120, effort: option("--effort") ?? "low") }
         if only == ["windows"] { return await windows(args) }
         if args.contains("bench") { return await bench(args) }

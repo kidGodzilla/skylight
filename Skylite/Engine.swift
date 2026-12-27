@@ -11,10 +11,10 @@ struct Pack: Equatable, Identifiable {
 
     static let all = [
         Pack(name: "Full", repo: "beamster/Qwen4-35B-A3B-Sushi-STQ-4bpw", bytes: 61_000_000_000, memory: 32),
+        Pack(name: "Smallest", repo: "beamster/Qwen4-35B-A3B-Sushi-STQ-2.25bpw", bytes: 54_000_000_000, memory: 24),  // Before Compact, as it leaves 24 GB Macs more room and did as well as Full
         Pack(name: "Compact", repo: "beamster/Qwen4-35B-A3B-Sushi-STQ-3bpw", bytes: 57_000_000_000, memory: 24),
-        Pack(name: "Smallest", repo: "beamster/Qwen4-35B-A3B-Sushi-STQ-2.25bpw", bytes: 54_000_000_000, memory: 24),
     ]
-    static let installedMemory = Int((Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824).rounded())
+    nonisolated(unsafe) static var installedMemory = Int((Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824).rounded())
     var fits: Bool { memory <= Self.installedMemory }
     static var recommended: Pack? { all.first(where: \.fits) }
 
@@ -127,7 +127,7 @@ struct Pack: Equatable, Identifiable {
             let p = Process(), errors = Pipe(), tail = Tail()
             p.executableURL = tool
             p.arguments = ["serve", "--model", pack.folder.path, "--mtp", "--kv-quant", "8", "--ctx-size", "32768", "--max-concurrent", "1",
-                           "--gpu-warm-secs", "300", "--prefix-cache-disk", "0", "--prefix-cache-mem", "4GB", "--host", "127.0.0.1", "--port", "\(ownPort)",
+                           "--gpu-warm-secs", "300", "--prefix-cache-disk", "0", "--prefix-cache-mem", Pack.installedMemory < 48 ? "1GB" : "4GB", "--host", "127.0.0.1", "--port", "\(ownPort)",
                            "--no-update-check", "--log-file", "off"]  // Its log would keep the start of every request on disk
             p.standardOutput = FileHandle.nullDevice
             p.standardError = errors
@@ -189,15 +189,16 @@ struct Pack: Equatable, Identifiable {
     // MARK: Warming up
 
     /// The fixed starts of the app's requests: each with only its system message, its schema and effort, and max_tokens 1.
-    static var openings: [Data] = []
+    /// Made anew each time: they name the model, which may not be chosen yet.
+    static var openings: () -> [Data] = { [] }
     private static var warming: Task<Void, Never>?
 
     /// Has the model read the openings now, so real requests that begin with the same bytes skip them.
     /// Happens by itself once the model is ready. Cheap to repeat, so call it again when the user starts to speak or type: it wakes the GPU too.
     static func warm() {
-        guard warming == nil, !openings.isEmpty else { return }
+        guard warming == nil else { return }
         warming = Task {
-            for o in openings {
+            for o in openings() {
                 var r = URLRequest(url: base.appendingPathComponent("v1/chat/completions"), timeoutInterval: 20)
                 (r.httpMethod, r.httpBody) = ("POST", o)
                 r.setValue("application/json", forHTTPHeaderField: "Content-Type")
