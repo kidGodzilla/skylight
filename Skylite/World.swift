@@ -122,6 +122,14 @@ struct Loops {
     func drew(_ ink: [Ink])
     var now: Date { get }
     var demo: Bool { get }  // The demo apps are on screen
+    /// What the user wants, so that icons outside the front window are listed when they are meant.
+    func seek(_ said: String)
+    /// A browser is in front and what is on its page can't be named yet.
+    var pageless: Bool { get }
+}
+extension World {
+    var pageless: Bool { false }
+    func seek(_ said: String) {}
 }
 
 extension World {
@@ -174,9 +182,10 @@ extension World {
     func capture(width: Int) async throws -> Shot { try await screen.capture(width: width) }
     func names(at p: CGPoint?) -> [String] { Windows.names(at: p) }
     func minimized() async -> [String] { await Desk.items().filter(\.minimized).map(\.name) }
+    var pageless: Bool { reach.pageless }
+    func seek(_ said: String) { reach.said = said }
     func controls() async -> [Control] {
         Screen.follow()
-        guard let front else { return [] }
         return await reach.controls(of: front, in: Screen.frame)
     }
     func perform(_ a: Action) async throws -> String? {

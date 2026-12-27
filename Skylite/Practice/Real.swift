@@ -7,6 +7,8 @@ import AppKit
     private var t: String { String(format: "%5.1fs", Date().timeIntervalSince(start)) }
     var now: Date { mac.now }
     var demo: Bool { mac.demo }
+    var pageless: Bool { mac.pageless }
+    func seek(_ said: String) { mac.seek(said) }
     func prepare() async throws { try await mac.prepare() }
     func prompt() -> String? { mac.prompt() }
     func drew(_ ink: [Ink]) { print("\(t) drew " + ink.map(\.summary).joined(separator: "; ")) }
@@ -50,8 +52,8 @@ extension Practice {
         defer { if let watch { NSEvent.removeMonitor(watch) } }
         let begun = Date()
         while Date().timeIntervalSince(last) < 8 { if Date().timeIntervalSince(begun) > 400 { return print("The Mac was never idle") }; try? await Task.sleep(for: .milliseconds(200)) }
-        Companion.open()
-        try? await Task.sleep(for: .seconds(3))
+        let plain = CommandLine.arguments.contains("--plain")  // Leaves the screen as it is, without the demo windows
+        if !plain { Companion.open(); try? await Task.sleep(for: .seconds(3)) }
         let a = Agent(world: Watched(), memory: Memory(file: nil))
         agent = a
         for r in requests {
@@ -61,11 +63,11 @@ extension Practice {
             while a.running {
                 try? await Task.sleep(for: .milliseconds(50))
                 if a.waiting { print("? \(a.status)"); a.stop("It asked") }
-                if Date().timeIntervalSince(t) > 120 { a.stop("Timed out") }
+                if Date().timeIntervalSince(t) > (plain ? 240 : 120) { a.stop("Timed out") }
             }
             print(a.history.map { "   " + $0 }.joined(separator: "\n"))
             print("= \(a.phase == .done ? "done" : "NOT DONE") \(Int(Date().timeIntervalSince(t)))s \(a.steps.count) steps: \(a.status)")
         }
-        Companion.close()
+        if !plain { Companion.close() }
     }
 }

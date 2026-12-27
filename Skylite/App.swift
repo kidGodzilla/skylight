@@ -39,6 +39,7 @@ import SwiftUI
 
     private func begin(openDemo: Bool) {
         Engine.shared.start()
+        Outside.warm()
         agent = Agent()
         sky = Sky(agent: agent)
         if openDemo, Companion.open() { agent.show(Note(Companion.hint)) }
@@ -59,7 +60,7 @@ import SwiftUI
     /// `--setup-check folder`: pictures of the real window with made-up state. Nothing is shown or asked for.
     private static func checkSetup(_ dir: URL) async {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let states = [Setup(fake: .welcome), Setup(fake: .screen, screen: .waiting), Setup(fake: .control, control: .waiting), Setup(fake: .download, model: .missing), Setup(fake: .ready)]
+        let states = [Setup(fake: .welcome), Setup(fake: .screen, screen: .waiting), Setup(fake: .control, control: .waiting), Setup(fake: .microphone, microphone: .waiting), Setup(fake: .microphone, microphone: .denied), Setup(fake: .download, model: .missing), Setup(fake: .ready)]
         for (i, s) in states.enumerated() {
             let w = setupWindow(s)
             try? await Task.sleep(for: .seconds(1))

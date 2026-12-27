@@ -9,7 +9,7 @@ import AVFoundation
     var contents = ["todo.txt": "Call the plumber. Renew the passport before March. Book flights.", "report.pdf": "Q3 report. Revenue rose 12 percent to $74k in August."]
     var moved: [String: String] = [:]
     let memory = Memory(file: nil)
-    var volume = 50, muted = false, brightness = 70, locked = false, media = "paused", clipboard = "", selected = "", opened: [String] = [], timers: [String] = [], quit: [String] = []
+    var disks = ["Skylight", "Backup"], volume = 50, muted = false, brightness = 70, locked = false, media = "paused", clipboard = "", selected = "", opened: [String] = [], timers: [String] = [], quit: [String] = []
     private var things: [Thing] = []
     weak var sim: Sim!
 
@@ -143,6 +143,9 @@ import AVFoundation
             for w in hit { w.open = false }
             quit.append(hit[0].app)
             return "\(hit[0].app) has quit."
+        case .eject:
+            guard let i = Disks.pick(text, from: disks) else { throw ModelError("no single disk matches “\(text)”. These can be ejected: \(disks.joined(separator: ", "))") }
+            return "“\(disks.remove(at: i))” is ejected"
         case nil: throw ModelError("tool is missing")
         }
     }
@@ -185,6 +188,7 @@ extension Drill {
         Drill(name: "tool-person", front: "Safari", say: ["What's Priya's phone number?"]) { _, said in said.contains("0142") },
         Drill(name: "tool-read", front: "Safari", say: ["What does my to-do file say about my passport?"]) { _, said in said.lowercased().contains("march") },
         Drill(name: "tool-file-away", front: "Safari", say: ["Move the report file to my Documents Taxes folder."]) { s, _ in s.tools.moved == ["report.pdf": "Documents/Taxes"] },
+        Drill(name: "tool-eject", say: ["Eject the Skylight drive."]) { s, _ in s.tools.disks == ["Backup"] },
         Drill(name: "tool-shortcut", say: ["Run my morning lights shortcut."]) { s, _ in s.tools.ran == ["Morning Lights"] },
         Drill(name: "tool-guests", front: "Safari", say: ["Move the board meeting to Friday at two."], answers: ["No, leave it."], ends: nil) { s, _ in s.tools.events.first { $0.title == "Board meeting" }.map { When.say($0.start) == "Fri 2026-12-18 09:00" } ?? false },
         Drill(name: "remember", say: ["Remember that my sister is Dana Reyes.", "What's my sister's phone number?"]) { s, said in s.tools.memory.facts.contains { $0.contains("Dana") } && said.contains("0177") },
@@ -201,6 +205,76 @@ extension Practice {
     static func rules() {
         var right = 0, total = 0
         func check(_ what: String, _ ok: Bool) { total += 1; if ok { right += 1 } else { print("WRONG \(what)") } }
+        for (text, y, m, d) in [("2027-05-07", 2027, 5, 7), ("May 7, 2027", 2027, 5, 7), ("7 May 2027", 2027, 5, 7), ("05/07/2027", 2027, 5, 7), ("05072027", 2027, 5, 7), ("23/11/2026", 2026, 11, 23), ("20261123", 2026, 11, 23)] {
+            let r = DateBox.read(text, monthFirst: true)
+            check("date \(text)", r[.year] == y && r[.month] == m && r[.day] == d && r[.hour] == nil)
+        }
+        for (text, h, m) in [("14:30", 14, 30), ("2:30 PM", 14, 30), ("12:05 am", 0, 5), ("9am", 9, 0), ("2027-05-07 09:15", 9, 15)] {
+            let r = DateBox.read(text)
+            check("time \(text)", r[.hour] == h && r[.minute] == m)
+        }
+        check("two dates in one", DateBox.ambiguous("03/02/2027") && !DateBox.ambiguous("23/02/2027") && !DateBox.ambiguous("2027-02-03") && !DateBox.ambiguous("3 February 2027") && !DateBox.ambiguous("05/05/2027"))
+        check("no date in words", DateBox.read("as soon as possible").isEmpty)
+        func pages(_ views: [(String, scrolled: Bool)]) -> String {
+            var p = Pages()
+            for (v, scrolled) in views { p.read(v.split(separator: " ").map(String.init), in: "w", scrolled: scrolled) }
+            return p.all.map { $0.lines.joined(separator: " ") }.joined(separator: " / ")
+        }
+        check("terminal: only when asked", !Gate.wantsTerminal(["Can you move my Dock over to the left side of the screen?"]) && Gate.wantsTerminal(["Run the tests in Terminal"]) && Gate.isTerminal("Terminal") && !Gate.isTerminal("Notes"))
+        let far = { (n: Int, from: Int) in (from..<from + n).map { Control(role: "button", label: "b\($0)", frame: .zero) } }
+        check("moved: another page", Agent.moved(from: far(8, 0), to: far(8, 6)))
+        check("moved: one more button isn't", !Agent.moved(from: far(8, 0), to: far(9, 0)))
+        var unread = Pages()
+        unread.read(["a", "b", "c", "d"], in: "w", more: true)
+        check("page: says what was never read", unread.recall(besides: ["x", "y"]).joined().contains("never read"))
+        unread.read(["c", "d", "e"], in: "w", scrolled: true, more: false)
+        check("page: read to its end", !unread.recall(besides: ["x", "y"]).joined().contains("never read"))
+        var long = Pages()
+        long.read(["a", "b"], in: "w", more: true)
+        check("page: asks for what is below once", long.wantsRest(of: "w"))
+        long.rest(["c", "d"], in: "w", whole: true)
+        check("page: has what is below", !long.wantsRest(of: "w") && long.all.last?.lines == ["a", "b", "c", "d"] && long.recall(besides: ["a", "b"]).joined().contains("out of view"))
+        func word(_ t: String, _ x: Double, _ y: Double) -> Control { Control(role: "text", label: t, frame: CGRect(x: x, y: y, width: 80, height: 20)) }
+        check("page: words side by side stay together", Pages.lines([word("Cook", 0, 0), word("2019", 200, 0), word("Cafe", 0, 24), word("Part-time", 200, 25), word("Baker", 0, 60)]) == ["Cook — 2019", "  Cafe — Part-time", "Baker"])
+        for (what, views, want) in [
+            ("scrolling down adds to it", [("top a b c d", false), ("c d e f", true)], "top a b c d e f"),
+            ("under a bar that stays", [("bar a b c d", false), ("bar c d e f", true)], "bar a b c d e f"),
+            ("scrolling back up changes nothing", [("a b c d", false), ("c d e f", true), ("a b c d", true)], "a b c d e f"),
+            ("the same words twice stay in their places", [("j1 full j2 part j3 full", false), ("j1 full j2 part j3 full", false)], "j1 full j2 part j3 full"),
+            ("what changed is replaced", [("a b 3 c d", false), ("a b 4 c d", false)], "a b 4 c d"),
+            ("another tab is another page", [("bar a b c d e", false), ("bar v w x y z", false)], "bar a b c d e / bar v w x y z"),
+            ("back on the first tab is the first page", [("bar a b c d e", false), ("bar v w x y z", false), ("bar a b c d e", false)], "bar v w x y z / bar a b c d e"),
+            ("a nearly empty one is another page", [("bar head r1 r2 r3 r4", false), ("bar form", false)], "bar head r1 r2 r3 r4 / bar form"),
+            ("more of it arriving adds to it", [("bar head r1", false), ("bar head r1 r2 r3 r4", false)], "bar head r1 r2 r3 r4"),
+            ("the next page of a table is another page", [("bar head col1 col2 r1 r2 r3 r4 foot", false), ("bar head col1 col2 r5 r6 r7 r8 foot", false)], "bar head col1 col2 r1 r2 r3 r4 foot / bar head col1 col2 r5 r6 r7 r8 foot"),
+            ("an email that was archived is forgotten", [("m1 m2 m3 m4 m5 m6", false), ("m4 m5 m6 m7 m8", true), ("m1 m2 m3 m4 m5 m6", true), ("m1 m3 m4 m5 m6 m7", false)], "m1 m3 m4 m5 m6 m7 m8"),
+            ("the last email read is kept when another opens", [("m1 m2 m3 m4 a1 a2 a3", false), ("m1 m2 m3 m4 b1 b2 b3", false)], "m1 m2 m3 m4 a1 a2 a3 / m1 m2 m3 m4 b1 b2 b3"),
+        ] as [(String, [(String, scrolled: Bool)], String)] {
+            let got = pages(views)
+            check("page: \(what): \(got)", got == want)
+        }
+        for (want, names, got) in [("skylight drive", ["Skylight", "Backup"], 0), ("the Skylight", ["Skylight 1", "Backup"], 0), ("skylight", ["Skylight 1", "Skylight 2"], nil), ("drive", ["Backup"], nil), ("Backup", ["Backup", "Backup 2"], 0)] as [(String, [String], Int?)] {
+            check("eject \(want)", Disks.pick(want, from: names) == got)
+        }
+        func step(_ k: Action.Kind, _ id: Int? = nil) -> Action { Action(left: "", action: k, target: "", id: id, risky: false) }
+        let two = [Control(role: "field", label: "Message", frame: .zero), Control(role: "row", label: "Sam", frame: .zero)]
+        for (what, few, next, want) in [("first step", [], step(.key), true), ("typing into the field clicked", [step(.click, 1)], step(.type), true), ("typing after a row", [step(.click, 2)], step(.type), false),
+                                        ("typing after a shortcut", [step(.key)], step(.type), false), ("a third step", [step(.click, 1), step(.type)], step(.type), false)] as [(String, [Action], Action, Bool)] {
+            check("in haste, \(what)", Plan.goes(next, after: few, among: two) == want)
+        }
+        let s = Screen.frame, place = [Control(role: "field", label: "Message", frame: CGRect(x: s.midX - 50, y: s.midY - 50, width: 100, height: 100)), Control(role: "row", label: "Sam", frame: CGRect(x: s.minX, y: s.minY, width: 100, height: 100))]
+        for (what, x, y, want) in [("over the field", 500, 500, true), ("over the row", 10, 10, false), ("over nothing", 900, 900, false)] {
+            var c = step(.click); (c.x, c.y) = (x, y)
+            check("in haste, typing after a click \(what)", Plan.goes(step(.type), after: [c], among: place) == want)
+        }
+        let room = CGRect(x: 10, y: 33, width: 1501, height: 859)
+        check("halves meet and fill the screen", Desk.part("left", of: room).maxX <= Desk.part("right", of: room).minX && Desk.part("right", of: room).minX - Desk.part("left", of: room).maxX <= 1 && Desk.part("right", of: room).maxX == room.maxX && Desk.part("top", of: room).height + Desk.part("bottom", of: room).height >= 858 && Desk.part("maximize", of: room) == room)
+        for (path, want) in [("Window > Full Screen Tile > Left of Screen", true), ("window>full screen tile>right of screen", true), ("Window > Move & Resize > Left", false), ("View > Enter Full Screen", false)] { check("split screen: \(path)", Desk.splits(path) == want) }
+        check("split screen is noticed", Desk.waits(["Dock “half-backdrop”", "Mail"]) && !Desk.waits(["Dock", "Mail"]))
+        let clock = Control(role: Outside.bar, label: "Clock", frame: .zero), drive = Control(role: Outside.desk, label: "Skylight", frame: .zero)
+        for (words, n) in [("Right click the clock in the menu bar", 1), ("click the clock", 1), ("what is on my desktop", 1), ("right click the Skylight drive on the desktop", 1), ("eject skylight", 1), ("reply to Sam", 0), ("set an alarm clock", 0), ("turn the volume up", 0)] {
+            check("icons for \(words)", Outside.wanted([clock, drive], by: words).count == n)
+        }
         for (words, want) in [("Reply to Sam saying Thursday works, and send it.", true), ("Email Kate about Friday.", true), ("Tell Claude to run the tests.", true), ("Text Dana I'm late.", true),
                               ("Can you reply to Theo and say I'm running late?", true), ("Ask Priya if she got the contract.", true), ("Open the email from Sam.", false), ("Read Mina's email and make that change in my calendar.", false),
                               ("Write a reply to Alex, but don't send it.", false), ("What does the message from Kate say?", true), ("Tell me what Sam wrote.", false), ("Summarise my last email.", false), ("Turn on dark mode.", false), ("Draft an email to Kate.", false)] where words != "What does the message from Kate say?" {

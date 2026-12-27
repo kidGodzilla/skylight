@@ -68,7 +68,8 @@ SIGN="Developer ID Application: Name (TEAM)" NOTARY=profile package/release.sh
 The agent can run on a simulated Mac, with no mic, permissions or real clicks:
 
 ```sh
-Skylight.app/Contents/MacOS/Skylight --practice            # 65 tasks
+Skylight.app/Contents/MacOS/Skylight --practice            # 71 tasks
+Skylight.app/Contents/MacOS/Skylight --practice hard       # 18 longer tasks: whole lists, conditions, several people
 Skylight.app/Contents/MacOS/Skylight --practice windows    # 19 spoken tasks on real windows, off screen. The Mac must be unlocked
 Skylight.app/Contents/MacOS/Skylight --practice away       # 19 harmless tasks in your real apps, while you are away
 Skylight.app/Contents/MacOS/Skylight --practice hearing    # Is this speech for me?
@@ -76,7 +77,9 @@ Skylight.app/Contents/MacOS/Skylight --practice demo       # Needs demo/serve.sh
 Skylight.app/Contents/MacOS/Skylight --practice rules      # When it must ask, wake and sleep. Needs no model
 ```
 
-These need a sushi server running, or `--own-engine`. Latest: 65 of 65, 57 of 57 (each task three times), 19 of 19, 48 of 50, 6 of 6.
+These need a sushi server running, or `--own-engine`. Latest, on 0.1.5: 71 of 71 typed, 70 of 71 as if spoken (`--spoken`), hard 17 of 18, hearing 48 of 50, windows 19 of 19. On 0.1.1: away 19 of 19, demo 6 of 6.
+
+[SkyBench](https://github.com/0xtigerclaw/skybench), web forms filled in from a CV or messages: 9 of 9 on forms it had not seen, one try each, about 20 seconds a form. The version before scored 0 of 7, and its misses guided the fixes. Run in a hidden web window with `--practice bench`, not in Safari, with menus chosen by the page, so it is not an official result.
 
 ## Includes
 

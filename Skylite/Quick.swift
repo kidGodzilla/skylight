@@ -463,6 +463,33 @@ enum Quick {
     }
 }
 
+// MARK: Things named on screen
+
+extension Quick {
+    private static let kinds: [String: Set<String>] = ["button": ["button", "menu button"], "link": ["link"], "tab": ["tab", "option"], "checkbox": ["checkbox"], "switch": ["switch", "checkbox"], "toggle": ["switch", "checkbox"], "row": ["row"], "option": ["option", "menu item"], "menu": ["menu button"]]
+
+    /// “Click Archive”, “Press the Save button”: the name, and the kinds of thing it may be.
+    static func pressed(_ text: String) -> (name: String, roles: Set<String>)? {
+        let t = text.replacingOccurrences(of: "’", with: "'").trimmingCharacters(in: CharacterSet(charactersIn: " .!?“”\""))
+        guard let g = all("(?:click|press|tap|hit|push|choose|pick)(?: on)? (?:the )?(.+?)(?: (button|link|tab|checkbox|switch|toggle|row|option|menu))?", cut(thanks, cut(polite, t))) else { return nil }
+        let name = plain(g[1])
+        guard !name.isEmpty, name.count <= 48, !has("^(allow|it|this|that|them|one|first|last|second|third|next one|other)\\b|\\b(and|then)\\b", name) else { return nil }
+        return (name, kinds[g[2].lowercased()] ?? ["button", "menu button", "link", "tab", "option", "checkbox", "switch", "row", "menu item"])
+    }
+    private static func plain(_ s: String) -> String { s.lowercased().split { !$0.isLetter && !$0.isNumber }.joined(separator: " ") }
+
+    /// The one thing with that name. Two, or one that sends, pays or deletes, is for the model.
+    static func spot(_ text: String, in controls: [Control]) -> Control? {
+        guard let want = pressed(text) else { return nil }
+        let same = controls.filter { want.roles.contains($0.role) && plain($0.label) == want.name }
+        guard same.count == 1, !same[0].twin, Gate.kind(label: same[0].label) == nil else { return nil }
+        return same[0]
+    }
+
+    /// Can be done a moment early: if more words follow, nothing is lost.
+    static func harmless(_ p: Plan) -> Bool { !p.actions.isEmpty && p.actions.allSatisfy { $0.action == .open_app || $0.action == .scroll || ($0.action == .key && ["ctrl+tab", "ctrl+shift+tab"].contains($0.text)) } }
+}
+
 // MARK: Doing it
 
 extension Quick {

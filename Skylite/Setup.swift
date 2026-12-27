@@ -70,6 +70,13 @@ import FluidAudio
     static let controlName = split ? "System & App Protection Override" : "Accessibility"
     static var mayControl: Bool { AXIsProcessTrusted() || (split && CGPreflightPostEventAccess()) }
 
+    /// Has macOS ask, if it isn't allowed yet. From 27.3, asking for every app has to be said, or nobody is asked.
+    @discardableResult static func askControl() -> Bool {
+        var options: [String: Any] = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true]
+        if #available(macOS 27.3, *) { options[kAXTrustedCheckOptionTargetBundleIdentifier as String] = kAXTrustedCheckTargetAllApplications as String }
+        return AXIsProcessTrustedWithOptions(options as CFDictionary) || mayControl
+    }
+
     private var firstUnmet: Step {
         if screen != .granted { return .screen }
         if control != .granted { return .control }
@@ -151,8 +158,7 @@ import FluidAudio
     }
     func allowControl() {
         guard !fake else { return }
-        let ok = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary) || Self.mayControl
-        control = ok ? .granted : .waiting
+        control = Self.askControl() ? .granted : .waiting
     }
     func allowMicrophone() {
         guard !fake else { return }
@@ -161,8 +167,22 @@ import FluidAudio
     }
     func openSettings() {
         guard !fake else { return }
-        let pane = [Step.screen: "Privacy_ScreenCapture", .control: Self.split ? "Privacy" : "Privacy_Accessibility", .microphone: "Privacy_Microphone"][step] ?? "Privacy"
+        let pane = [Step.screen: "Privacy_ScreenCapture", .control: "Privacy_Accessibility", .microphone: "Privacy_Microphone"][step] ?? "Privacy"
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)")!)
+    }
+
+    /// macOS ties a permission to how a copy was signed. After a differently signed copy, the switch shows on but the answer is no.
+    /// Forgets Skylight's own answer for this step, then reopens so macOS asks again.
+    func askAgain() {
+        guard !fake, let id = Bundle.main.bundleIdentifier else { return }
+        let services = [Step.screen: ["ScreenCapture"], .control: ["Accessibility", "PostEvent"] + (Self.split ? ["AccessibilityPerTarget", "PostEventPerTarget"] : []), .microphone: ["Microphone"]][step] ?? []
+        for service in services {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
+            p.arguments = ["reset", service, id]
+            do { try p.run(); p.waitUntilExit() } catch { continue }
+        }
+        reopen()
     }
 
     /// Screen Recording only takes effect in a fresh start.

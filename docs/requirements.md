@@ -29,7 +29,7 @@ Written 16 December 2026 for Skylight, but usable for any app of this kind.
 | 1.6 | Use the screen to repair misheard words | "Draft solder" opens Drafts | Must | L | Yes |
 | 1.7 | Accept a correction mid-task and drop the old plan | "No, the other Sam" changes the next step | Must | S F | Yes |
 | 1.8 | Act on simple commands without the model | "Scroll down" acts within 300 ms of the last word | Next | F | Partly: 217 of 217 written commands right, 0 wrong actions; real volume and media keys not tried |
-| 1.9 | Begin safe steps before the sentence ends | Opens the app while you are still talking, and never sends early | Next | S F | Partly: starts thinking as you finish, but waits to act |
+| 1.9 | Begin safe steps before the sentence ends | Opens the app while you are still talking, and never sends early | Next | S F | Partly: thinks during the pause, and opens apps, scrolls and changes tabs at the first pause; anything else waits until you finish |
 | 1.10 | Never hear its own voice as a request | Spoken replies cause 0 actions | Must | F | Partly: not tested with speakers |
 | 1.11 | Say when hearing failed | A failure is never shown as silence | Must | F | Yes |
 | 1.12 | Survive a microphone change | Plug in headphones mid-task and carry on | Must | J | Yes |
@@ -44,7 +44,7 @@ Written 16 December 2026 for Skylight, but usable for any app of this kind.
 | 2.3 | Keep the picture and the list from the same moment | Neither is older than the last action | Must | F L | Partly: no check |
 | 2.4 | Read text at a size the model can read | Reads 11-point text on a 14-inch screen | Must | L J | Partly: the picture can be set as small as 768 wide |
 | 2.5 | Know which window is in front, behind, minimized or covered by a dialog | Names the right one every time | Must | L | Partly: some dialogs are missed |
-| 2.6 | Zoom in on a small area when unsure | Hits a 16-point icon | Next | F | No |
+| 2.6 | Zoom in on a small area when unsure | Hits a 16-point icon | Next | F | Partly: looks closer before clicking something without a name; 17 of 19 simulated targets, against 16 without |
 | 2.7 | See every display | Works on a window on the second screen | Next | F | Partly: built, not tried on a second display |
 | 2.8 | Follow a window that moves | A click after a move still lands | Next | F | No |
 | 2.9 | Ignore changes that don't matter | A playing video doesn't slow or confuse a task | Next | F | No |
@@ -58,7 +58,7 @@ Written 16 December 2026 for Skylight, but usable for any app of this kind.
 | 3.2 | Keep a true record of each step and what it changed | No step is called successful unless something confirmed it | Must | F L | Yes |
 | 3.3 | Never cut off the part that matters | A long message survives in full | Must | L | Partly: up to 700 characters |
 | 3.4 | Understand "it", "that one", "again" and "undo" | Follow-ups work without repeating names | Must | F | Yes |
-| 3.5 | Handle lists: do each item once | 10 files renamed, none twice, none missed | Next | F J | No: 25-step limit and no checklist |
+| 3.5 | Handle lists: do each item once | 10 files renamed, none twice, none missed | Next | F J | Partly: 8 files renamed and 10 emails archived in simulation, none missed; no checklist, but it checks what is left |
 
 ## 4. Acting
 
@@ -98,9 +98,9 @@ Written 16 December 2026 for Skylight, but usable for any app of this kind.
 | # | Requirement | Passes when | Priority | From | Skylight |
 |---|---|---|---|---|---|
 | 6.1 | Show that it heard, at once | Visible within 300 ms | Must | F | Not measured |
-| 6.2 | Act soon after the request | First action within 2 s of the last word, usually | Must | S F | Partly: steps take about 1.6 s in practice; not measured from speech |
+| 6.2 | Act soon after the request | First action within 2 s of the last word, usually | Must | S F | Partly: in simulation, half of spoken requests act almost as soon as it decides you have finished, which takes about 0.7 s; not measured with a real voice |
 | 6.3 | Take several safe steps per decision | Filling a form doesn't need a new look per field | Next | F | Yes: up to 6 |
-| 6.4 | Think longer only when it helps | Easy steps stay fast and hard ones get more time | Next | F L | Yes, on Auto |
+| 6.4 | Think longer only when it helps | Easy steps stay fast and hard ones get more time | Next | F L | Yes, on Auto: more only after two failed steps, a loop or a wrong "done" |
 | 6.5 | Keep the model ready | The first task is as fast as the tenth | Must | F | Yes |
 | 6.6 | Log where the time went, step by step | Hearing, looking, deciding, acting and waiting are separate numbers | Must | F | Partly: hearing isn't in the same log |
 
@@ -151,7 +151,7 @@ Written 16 December 2026 for Skylight, but usable for any app of this kind.
 | # | Requirement | Passes when | Priority | From | Skylight |
 |---|---|---|---|---|---|
 | 10.1 | Go from download to first task without help | A new user does it in 10 minutes, plus the model download | Must | F | Partly: not timed |
-| 10.2 | Ask for each permission with a reason, and notice when it's given | No restart guessing | Must | S F | Partly: untested on macOS 27.3 |
+| 10.2 | Ask for each permission with a reason, and notice when it's given | No restart guessing | Must | S F | Partly: rebuilt for macOS 27.3, not yet confirmed on a real Mac |
 | 10.3 | Keep permissions after an update | Updating never asks again | Must | F | Partly: needs the same certificate each time |
 | 10.4 | Signed and notarized | Opens with no warning | Must | F | Yes for v0.1 |
 | 10.5 | Resume a broken model download | Pulling the network loses nothing | Must | F | Yes |

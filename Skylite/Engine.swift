@@ -127,14 +127,14 @@ struct Pack: Equatable, Identifiable {
             let p = Process(), errors = Pipe(), tail = Tail()
             p.executableURL = tool
             p.arguments = ["serve", "--model", pack.folder.path, "--mtp", "--kv-quant", "8", "--ctx-size", "32768", "--max-concurrent", "1",
-                           "--prefix-cache-disk", "0", "--prefix-cache-mem", "4GB", "--host", "127.0.0.1", "--port", "\(ownPort)",
-                           "--no-update-check", "--log-file", "off",  // Its log would keep the start of every request on disk
-                           "--parent-pid", "\(ProcessInfo.processInfo.processIdentifier)"]
+                           "--gpu-warm-secs", "300", "--prefix-cache-disk", "0", "--prefix-cache-mem", "4GB", "--host", "127.0.0.1", "--port", "\(ownPort)",
+                           "--no-update-check", "--log-file", "off"]  // Its log would keep the start of every request on disk
             p.standardOutput = FileHandle.nullDevice
             p.standardError = errors
             errors.fileHandleForReading.readabilityHandler = { tail.add($0.availableData) }  // In memory only
             do { try p.run() } catch { return state = .failed("The model couldn't start: \(error.localizedDescription)") }
             server = p
+            Self.outlive(p)
             let begun = Date()
             while !Task.isCancelled {
                 if await Self.answers(base) == pack { break }
@@ -148,6 +148,15 @@ struct Pack: Equatable, Identifiable {
             Self.warm()
             p.terminationHandler = { [weak self] q in Task { @MainActor in self?.died(q) } }
         }
+    }
+
+    /// Stops the server if this app goes without stopping it, as in a crash. sushi 1.11 no longer does that itself.
+    private static func outlive(_ p: Process) {
+        let w = Process()
+        w.executableURL = URL(fileURLWithPath: "/bin/sh")
+        w.arguments = ["-c", "while kill -0 $1 2>/dev/null; do kill -0 $0 2>/dev/null || { kill $1; exit; }; sleep 1; done", "\(ProcessInfo.processInfo.processIdentifier)", "\(p.processIdentifier)"]
+        (w.standardInput, w.standardOutput, w.standardError) = (FileHandle.nullDevice, FileHandle.nullDevice, FileHandle.nullDevice)
+        try? w.run()
     }
 
     /// Starts it again twice, then says so.

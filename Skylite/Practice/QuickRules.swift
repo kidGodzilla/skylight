@@ -129,6 +129,10 @@ extension Practice {
         check("two windows of an app", Quick.plan("Minimize Mail", apps: apps, windows: ["Mail “Inbox”", "Mail “Re: Lunch”"], front: "Mail “Inbox”") == nil)
         check("no app by that name", Quick.plan("Open Slack", apps: ["Safari"], windows: windows, front: windows[0]) == nil)
         for (t, want) in [("Copy that.", true), ("Close the window, please.", true), ("What time is it?", true), ("Pause.", true), ("Okay, go back.", true), ("Scroll down.", false), ("Open Safari.", false), ("New tab.", false), ("Minimize Xcode", false), ("Set the volume to 40 percent", false)] { check("everyday: \(t)", Quick.everyday(t) == want) }
+        func thing(_ role: String, _ label: String) -> Control { Control(role: role, label: label, frame: CGRect(x: 0, y: 0, width: 9, height: 9)) }
+        let bar = [thing("button", "Archive"), thing("button", "Send"), thing("button", "Allow"), thing("tab", "News"), thing("button", "News"), thing("link", "Edit"), thing("link", "Edit"), thing("button", "Save As…"), thing("text", "Archive")]
+        for (q, want) in [("Click Archive.", "Archive"), ("Okay, press the archive button please", "Archive"), ("Click save as", "Save As…"), ("Click the News tab", "News"), ("Click News", nil), ("Click Edit", nil), ("Click Send", nil), ("Click Allow", nil), ("Click Archive and then send it", nil), ("Click it", nil), ("Hit the road", nil), ("Don't click Archive", nil), ("Archive", nil)] as [(String, String?)] { let got = Quick.spot(q, in: bar)?.label; check("press “\(q)”: \(got ?? "left to the model")", got == want) }
+        for (q, want) in [("Scroll down", true), ("Open Mail", true), ("Next tab", true), ("Close the tab", false), ("Undo", false), ("Volume up", false), ("Search the web for cats", false), ("Minimize Xcode", false)] { check("early “\(q)”", (Quick.plan(q, apps: apps, windows: windows, front: windows[0]).map(Quick.harmless) ?? false) == want) }
         print("TOOLS \(right)/\(total)")
     }
 

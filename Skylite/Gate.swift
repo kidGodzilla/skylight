@@ -68,6 +68,13 @@ enum Gate {
         return false
     }
 
+    static func isTerminal(_ app: String) -> Bool { has(#"^(terminal|iterm2?|ghostty|warp|kitty|alacritty)(\.app)?$"#, app.trimmingCharacters(in: .whitespaces)) }
+
+    /// Whether they asked for a terminal, or for something that is done in one.
+    static func wantsTerminal(_ said: [String]) -> Bool {
+        said.contains { has(#"\b(terminal|iterm2?|ghostty|warp|kitty|alacritty|command( line)?|shell|script|console|run|git|npm|brew|ssh|sudo|python|docker|build|deploy|server)\b"#, $0) }
+    }
+
     /// Whether they want to be shown, and nothing pressed for them.
     static func onlyShow(_ s: String) -> Bool { has(#"\b(show me (where|how)|(where|how)\b.*\bshow me|point (at|to|it out)|just point)\b"#, s) }
 

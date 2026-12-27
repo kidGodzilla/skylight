@@ -20,15 +20,22 @@ struct El {
     var focus: String?
     weak var sim: Sim!
     private var small: CGRect?
+    private(set) var side: String?  // The half of the screen it was put in
+    func put(_ half: String) {
+        if small == nil { small = frame }
+        (frame, side) = (Desk.part(half, of: CGRect(x: 0, y: 25, width: sim.size.width, height: sim.size.height - 25)), half)
+    }
     /// Full screen, or back to the size it was. The green button and a double-click on the title bar flip it, as on a real Mac.
     var big: Bool {
         get { small != nil }
-        set { if newValue, small == nil { small = frame; frame = CGRect(x: 0, y: 25, width: sim.size.width, height: sim.size.height - 25) } else if !newValue, let s = small { (frame, small) = (s, nil) } }
+        set { side = nil; if newValue, small == nil { small = frame; frame = CGRect(x: 0, y: 25, width: sim.size.width, height: sim.size.height - 25) } else if !newValue, let s = small { (frame, small) = (s, nil) } }
     }
 
     init(_ app: String, _ frame: CGRect) { (self.app, self.frame) = (app, frame) }
     var name: String { title.isEmpty ? app : "\(app) “\(title)”" }
     func els() -> [El] { [] }
+    /// Lists with more in them than shows, as accessibility reports them.
+    func areas() -> [(label: String, more: String, frame: CGRect)] { [] }
     func click(_ id: String, count: Int, right: Bool) {}
     func text(_ s: String) {}
     func key(_ combo: String) {}
@@ -75,7 +82,8 @@ struct El {
     // MARK: World
 
     func prepare() async throws {}
-    func names(at p: CGPoint?) -> [String] { visible.filter { p.map($0.frame.contains) ?? true }.map(\.name) }
+    var splitting = false, jammed = false  // Split screen is waiting for a second window, and whether Escape gets out of it
+    func names(at p: CGPoint?) -> [String] { (splitting && p == nil ? ["Dock “\(Desk.chooser)”"] : []) + visible.filter { p.map($0.frame.contains) ?? true }.map(\.name) }
     func minimized() async -> [String] { apps.filter { $0.open && $0.minimized }.map(\.name) }
 
     /// What accessibility would list: the front window only, and only what can be seen.
@@ -88,7 +96,7 @@ struct El {
         await (w as? Site)?.refresh()
         let roles: [El.Kind: String] = [.text: "text", .button: "button", .primary: "button", .danger: "button", .field: "field", .row: "row",
                                         .link: "link", .tab: "tab", .toggle: "switch", .icon: "button"]
-        return w.els().filter { $0.named && !$0.label.isEmpty && $0.frame.maxY <= w.frame.height }.map {
+        return w.areas().map { Control(role: "scroll area", label: $0.label, value: $0.more, frame: $0.frame.offsetBy(dx: w.frame.minX, dy: w.frame.minY)) } + w.els().filter { $0.named && !$0.label.isEmpty && $0.frame.maxY <= w.frame.height }.map {
             Control(role: roles[$0.kind]!, label: $0.label, value: $0.kind == .toggle ? ($0.on ? "on" : "off") : $0.kind == .field ? $0.value : $0.on ? "selected" : "",
                     frame: $0.frame.offsetBy(dx: w.frame.minX, dy: w.frame.minY), focused: w.focus == $0.id)
         }
@@ -111,6 +119,7 @@ struct El {
                 if i > 0 { visible.first?.key("return") }
                 if !line.isEmpty { visible.first?.text(line) }
             }
+        case .key where splitting: if !jammed, a.text == "escape" { splitting = false }
         case .key: key((a.text ?? "").lowercased().replacingOccurrences(of: " ", with: ""))
         case .scroll: let p = try at(); if let w = visible.first(where: { $0.frame.contains(p) }) {
             let q = CGPoint(x: p.x - w.frame.minX, y: p.y - w.frame.minY), up = ["up", "top"].contains(a.text?.lowercased())
@@ -137,12 +146,13 @@ struct El {
             case "restore" where !w.minimized && w.big: w.big = false; note = "it is back to the size it was"
             case "restore", "front": raise(w)
             case "maximize": note = w.big ? "it was already maximized" : "it is maximized now"; raise(w); w.big = true
+            case "left", "right", "top", "bottom": raise(w); w.put(verb); note = "it is on the \(verb) half now"
             case "close": w.close()
             case "fullscreen", "exit fullscreen":
                 let on = verb == "fullscreen"
                 note = w.big == on ? on ? "it was already full screen" : "it was already not full screen" : on ? "it is full screen now" : "it is no longer full screen"
                 raise(w); w.big = on
-            default: throw ModelError("text must be one of minimize, maximize, restore, close, front, fullscreen, exit fullscreen")
+            default: throw ModelError("text must be one of minimize, maximize, left, right, top, bottom, restore, close, front, fullscreen, exit fullscreen")
             }
         case .wait: try await Task.sleep(for: .milliseconds(500))
         case .use: note = try tools.use(a, now: now)
@@ -196,8 +206,8 @@ struct El {
 
     func capture(width: Int) async throws -> Shot {
         for w in visible { await (w as? Site)?.refresh() }
-        let h = Int(Double(width) * size.height / size.width), s = Double(width) / size.width
-        let g = CGContext(data: nil, width: width, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+        let sharp = Int(size.width * 1.5), h = Int(Double(sharp) * size.height / size.width), s = Double(sharp) / size.width
+        let g = CGContext(data: nil, width: sharp, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
                           bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
         g.translateBy(x: 0, y: CGFloat(h))
         g.scaleBy(x: s, y: -s)
@@ -206,9 +216,9 @@ struct El {
         draw()
         NSGraphicsContext.restoreGraphicsState()
         let image = g.makeImage()!
-        let jpeg = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.75])!
-        frames.append(jpeg)
-        return Shot(jpeg: jpeg, thumb: Shot.thumb(of: image))
+        let shot = try Shot(of: image, width: width)
+        frames.append(shot.jpeg)
+        return shot
     }
 
     private func draw() {

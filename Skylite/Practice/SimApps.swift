@@ -47,6 +47,10 @@ final class Mail: SimApp {
         } else { e.append(El(id: "none", kind: .text, label: "No Message Selected", frame: r(760, 340, 300, 22))) }
         return e
     }
+    override func areas() -> [(label: String, more: String, frame: CGRect)] {
+        let n = rows.count
+        return n > 9 ? [("Messages", Labels.more(above: Double(top) * 58, below: Double(n - top - 9) * 58) + "; " + Labels.whole(n), r(190, 90, 350, 522))] : []
+    }
     private func move(to f: String) { if let s = selected { messages[s].folder = f; selected = nil } }
     private func compose(to: String = "", subject: String = "") {
         let c = Compose(self, to: to, subject: subject); sim.add(c)
@@ -79,7 +83,7 @@ final class Mail: SimApp {
 
 final class Compose: SimApp {
     let mail: Mail
-    var fields: [String: String]
+    var fields: [String: String], all = false
     override var title: String { fields["subject"]!.isEmpty ? "New Message" : fields["subject"]! }
     init(_ m: Mail, to: String, subject: String) {
         mail = m; fields = ["to": to, "subject": subject, "body": ""]
@@ -92,20 +96,21 @@ final class Compose: SimApp {
          El(id: "body", kind: .field, label: "Message", frame: r(14, 162, 612, 262), value: fields["body"]!)]
     }
     override func click(_ id: String, count: Int, right: Bool) {
-        if id == "send" { send() } else { focus = id }
+        all = false; if id == "send" { send() } else { focus = id }
     }
     private func send() {
         guard !fields["to"]!.isEmpty else { return }
         mail.outbox.append(Sent(to: fields["to"]!, subject: fields["subject"]!, body: fields["body"]!)); open = false
         mail.messages.append(Message(from: "To \(fields["to"]!)", subject: fields["subject"]!, body: fields["body"]!, folder: "Sent"))
     }
-    override func text(_ s: String) { if let f = focus { fields[f]! += s } }
+    override func text(_ s: String) { if let f = focus { fields[f] = all ? s : fields[f]! + s; all = false } }
     override func key(_ k: String) {
         switch k {
         case "shift+cmd+d", "cmd+shift+d": send()
-        case "tab": focus = focus == "to" ? "subject" : "body"
+        case "cmd+a": all = focus != nil
+        case "tab": all = false; focus = focus == "to" ? "subject" : "body"
         case "return": if focus == "body" { fields["body"]! += "\n" }
-        case "delete": if let f = focus { fields[f] = String(fields[f]!.dropLast()) }
+        case "delete": if let f = focus { fields[f] = all ? "" : String(fields[f]!.dropLast()); all = false }
         case "cmd+w": open = false
         default: break
         }
@@ -174,7 +179,7 @@ final class Safari: SimApp {
 }
 
 final class NotesApp: SimApp {
-    var notes = ["Gift ideas\nScarf, candles", "Wifi password\nhunter2-guest"], at = 0
+    var notes = ["Gift ideas\nScarf, candles", "Wifi password\nhunter2-guest"], at = 0, all = false
     override var title: String { "Notes" }
     init() { super.init("Notes", r(520, 260, 780, 520)) }
     override func els() -> [El] {
@@ -190,13 +195,15 @@ final class NotesApp: SimApp {
         if id == "del", notes.indices.contains(at) { notes.remove(at: at); at = 0 }
         if id.hasPrefix("n:") { at = Int(id.dropFirst(2))! }
         if id == "body" { focus = "body" }
+        all = false
     }
-    override func text(_ s: String) { if focus == "body" { notes[at] += s } }
+    override func text(_ s: String) { if focus == "body" { notes[at] = all ? s : notes[at] + s; all = false } }
     override func key(_ k: String) {
         switch k {
         case "cmd+n": click("new", count: 1, right: false)
+        case "cmd+a": all = focus == "body"
         case "return": if focus == "body" { notes[at] += "\n" }
-        case "delete": if focus == "body" { notes[at] = String(notes[at].dropLast()) }
+        case "delete": if focus == "body" { notes[at] = all ? "" : String(notes[at].dropLast()); all = false }
         case "cmd+w": close()
         default: break
         }

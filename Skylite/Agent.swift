@@ -61,7 +61,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
     var beforeRun: () -> Void = {}
 
     /// Something is being typed in the field: a running task waits, and speech leaves the field alone.
-    var typing = false { didSet { ears.muted = typing } }
+    var typing = false { didSet { ears.muted = typing; if typing, !oldValue { prime() } } }
 
     /// Fake data only: no model, mic, monitors or saved settings.
     let demo: Bool
@@ -88,7 +88,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
     private var carried: Set<Gate.Kind> = [], sentAt: Int?  // What was sent, paid or deleted in this task, and the step that last sent something
     private var balked = false  // The last thing tried failed, and only looking things up has worked since
     private var previous: Shot?, idleLooks = 0, worked = false
-    private var ahead: (task: String, work: Task<(Look, Reply), Error>)?  // Started before they finished speaking
+    private var ahead: (task: String, work: Task<Look, Error>, feed: Feed)?  // Started before they finished speaking
     private var loops = Loops()
     private var warned = false  // Told once that it is repeating itself
     private var current: Task<Ending?, Error>?
@@ -106,7 +106,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
     private var spoken = false               // The task came by voice
     private var called = Date.distantPast    // When it was called by name, so the next words are surely for it
     private var said: [String] = []          // The user's own words for this task, oldest first
-    private var notesRead: [(window: String, line: String)] = [], bare: Set<String> = []
+    private var pages = Pages(), bare: Set<String> = []
     private var answer = ""                  // Their last answer
     private var approved: Set<Gate.Kind> = [], refused: Set<Gate.Kind> = [], unclear = 0
     private var unattended = false           // Started by a shortcut, perhaps with nobody there
@@ -121,7 +121,9 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
     private var ignoreUserUntil = Date.distantPast
     private var travel = 0.0
     private var lastEscape = Date.distantPast
-    private let maxSteps = 25
+    private let maxSteps = 60  // Looks. Going in circles ends it much sooner
+    private var seen: Set<String> = [], stale: Set<Int> = []  // Screens so far, and the steps that led to nothing new
+    private var combed = 0  // Times it was sent back for a part it had left out
 
     /// A question is on screen.
     var waiting: Bool { asking && !replied }
@@ -141,7 +143,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         ears.onPartial = { [weak self] in
             guard self?.typing == false else { return }
             self?.input = Wake.request(in: $0) ?? $0
-            if !$0.isEmpty, self?.running == false, self?.aside == false { self?.clearNotes() }  // The last answer makes way.
+            if !$0.isEmpty, self?.running == false, self?.aside == false { self?.clearNotes(); self?.prime() }  // The last answer makes way.
         }
         ears.onUtterance = { [weak self] in if self?.typing == false { self?.hear($0, whole: $1) } }
         ears.onCalled = { [weak self] in self?.called = Date(); self?.asleep = false }
@@ -224,6 +226,10 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
 
     /// Speech may be meant for someone else, so it has to be judged first. Typing never is, nor anything said after its name.
     func hear(_ text: String, whole: String? = nil) {
+        if let h = hasty {
+            hasty = nil
+            if h.words == Self.letters(text), Date().timeIntervalSince(h.at) < 5 { input = ""; return }  // Already done
+        }
         let request = Wake.request(in: text), justCalled = Date().timeIntervalSince(called) < 8
         if asleep {
             if request == nil { return isStop(text) && running ? submit(text) : () }
@@ -260,8 +266,10 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
             // The start of this sentence was ignored on its own, so judge all of it.
             if !practice { try? await Engine.shared.waitUntilReady() }
             let words = whole != nil && !running ? whole! : text
-            overheard.removeAll { Date().timeIntervalSince($0.at) > 120 }
-            let ours = (try? await Model(effort: "off").isForUs(words, doing: running ? task : nil, question: waiting ? status : nil, earlier: turns, overheard: overheard.suffix(6).map(\.text))) ?? false  // Better to miss a request than act on talk
+            let known = early.flatMap { $0.words == Self.letters(words) && !running ? $0.work : nil }
+            early = nil
+            if known == nil { unlikely() }  // Thinking about other words would only hold this up
+            let ours = (try? await (known ?? verdict(on: words)).value) ?? false  // Better to miss a request than act on talk
             judging -= 1
             guard stopped == halt else { return }  // They said stop in the meantime
             if ours {
@@ -288,12 +296,40 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         Task { try? await Task.sleep(for: .seconds(2.5)); if count == overheard.count || overheard.isEmpty { ignored = false } }
     }
 
+    private var hasty: (words: String, at: Date)?  // Done at the first pause, before the sentence had surely ended
+
+    /// “Scroll down” needn't wait to see whether more follows.
+    private func atOnce(_ text: String) -> Bool {
+        guard !running, !asleep, judging == 0, !dryRun, Phrase.of(text) == .closed, !Quick.everyday(text),
+              let p = Quick.plan(text, apps: Quick.apps(in: world), windows: world.names(at: nil), front: world.name()), Quick.harmless(p) else { return false }
+        submit(text)
+        spoken = running
+        hasty = (Self.letters(text), Date())
+        return true
+    }
+
     /// Probably the end of a sentence. If it is surely for us, start thinking.
     private func guess(_ text: String) {
         let request = Wake.request(in: text), justCalled = Date().timeIntervalSince(called) < 8
         guard !asleep || request != nil, !typing else { return }
         if let request, !request.isEmpty, justCalled || Wake.opens(text) { return likely(request) }
-        if justCalled || meant(text) == .yes { likely(text) }
+        if justCalled { return likely(text) }
+        switch meant(text) {
+        case .yes: if !atOnce(text) { likely(text) }
+        case .no: break
+        case .unsure:  // Find out during the silence, then think
+            guard !running, judging == 0, practice || Engine.shared.isReady else { return }
+            let work = verdict(on: text)
+            early = (Self.letters(text), work)
+            Task { if (try? await work.value) == true, early?.words == Self.letters(text), !running { likely(text) } }
+        }
+    }
+    private var early: (words: String, work: Task<Bool, Error>)?  // Whether what was just said is for us, asked before it surely ended
+    private static func letters(_ s: String) -> String { s.lowercased().filter { $0.isLetter || $0.isNumber } }
+    private func verdict(on words: String) -> Task<Bool, Error> {
+        overheard.removeAll { Date().timeIntervalSince($0.at) > 120 }
+        let doing = running ? task : nil, question = waiting ? status : nil, turns = turns, before = overheard.suffix(6).map(\.text)
+        return Task { try await Model(effort: "off").isForUs(words, doing: doing, question: question, earlier: turns, overheard: before) }
     }
 
     private func take(_ text: String, whole: String?) {
@@ -371,13 +407,26 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
             phase = .error
             return false
         }
-        let prompt = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-        if !dryRun, !Setup.mayControl, !AXIsProcessTrustedWithOptions(prompt) {
+        if !dryRun, !Setup.mayControl, !Setup.askControl() {
             status = "Allow \(Setup.controlName) in System Settings, then try again"
             phase = .error
             return false
         }
         return true
+    }
+
+    private var primed = Date.distantPast
+    /// Someone has begun to talk or type: the model reads the screen meanwhile, which is most of what it has to read.
+    func prime() {
+        guard !running, ahead == nil, !asleep, Date().timeIntervalSince(primed) > 4, practice || Engine.shared.isReady, practice || CGPreflightScreenCaptureAccess() else { return }
+        primed = Date()
+        world.seek("")
+        Task {
+            try await world.prepare()
+            let l = try await look(), picture = l.named ? nil : try await l.picture!.value
+            guard !running, ahead == nil else { return }  // Too late to help
+            await model().prime(earlier: turns, window: l.said, windows: l.names, minimized: l.minimized, controls: l.controls, jpeg: picture?.jpeg)
+        }
     }
 
     /// They seem to be done talking: looks and thinks already, but does nothing. Thrown away if more words come.
@@ -386,28 +435,42 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         let task = pinned(text.trimmingCharacters(in: .whitespacesAndNewlines), to: world.name())
         guard ahead?.task != task else { return }
         guard Quick.plan(text, apps: Quick.apps(in: world), windows: world.names(at: nil), front: world.name()) == nil else { return }  // Needs no thought
-        ahead?.work.cancel()
-        let turns = turns
+        ahead?.work.cancel(); ahead?.feed.cancel()
+        world.seek(text)
+        let feed = Feed()
         ahead = (task, Task {
             try await world.prepare()
             let l = try await look()
-            return (l, try await model().next(task: task, earlier: turns, steps: [], window: l.said, windows: l.names, minimized: l.minimized, controls: l.controls, commands: l.commands, jpeg: l.named ? nil : l.picture!.value.jpeg))
-        })
+            try Task.checkCancellation()
+            think(task, about: l, picture: l.named ? nil : try await l.picture!.value, into: feed)
+            return l
+        }, feed)
     }
-    func unlikely() { ahead?.work.cancel(); ahead = nil }
+    /// Sets the model going. Its steps come through the feed.
+    private func think(_ task: String, about l: Look, picture: Shot?, into feed: Feed) {
+        let m = model(stuck: stuck), turns = turns, history = history, notes = pages.recall(besides: Pages.lines(l.controls))
+        feed.start { each in
+            try await m.next(task: task, earlier: turns, steps: history, window: l.said, windows: l.names, minimized: l.minimized, controls: l.controls, commands: l.commands, notes: notes, jpeg: picture?.jpeg, closer: { picture?.closer($0, $1) }, each: each)
+        }
+    }
+    func unlikely() {
+        ahead?.work.cancel(); ahead?.feed.cancel(); ahead = nil
+        early?.work.cancel(); early = nil
+    }
 
     private func start(_ text: String) {
         let lastDone = steps.last { ![.done, .ask, .wait].contains($0.action.action) }?.action
         mouth.stop()
         (said, answer, approved, refused, unclear, unattended) = ([text], "", [], [], 0, false)
         task = pinned(text, to: world.name())
-        if let a = ahead, a.task != task { a.work.cancel(); ahead = nil }
+        if let a = ahead, a.task != task { unlikely() }
         (steps, history, before, resumedAt) = ([], [], nil, 0)
         (first, doubts, checking, upNext) = (nil, 0, false, nil)
         (warned, unseen, previous, idleLooks, worked, blind, balked) = (false, false, nil, 0, false, false, false)
         (carried, sentAt, pointed, waited) = ([], nil, false, false)
         loops = Loops()
-        (notesRead, bare) = ([], [])
+        (seen, stale, combed) = ([], [], 0)
+        (pages, bare) = (Pages(), [])
         (takenOver, clicks, keys) = (false, 0, 0)
         (corrections, restated, acted, rethink, asking) = ([], nil, false, true, false)
         running = true
@@ -447,6 +510,8 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
 
     /// Simple requests, done without the model. nil hands over to it, with whatever was already done.
     private func instantly(_ text: String, after previous: Action?) async throws -> Ending? {
+        if let e = try await press(text) { return e }
+        guard history.isEmpty else { return nil }
         guard !dryRun, let plan = Quick.plan(text, apps: Quick.apps(in: world), windows: world.names(at: nil), front: world.name(), now: world.now, last: previous), !(world.demo && plan.actions.contains { $0.action == .use }) else { return nil }
         acted = true
         phase = .acting
@@ -466,6 +531,32 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         }
         steps = out.done.enumerated().map { Step(id: $0.offset + 1, action: $0.element.action) }
         return Ending(text: out.say.isEmpty ? "Done." : out.say, finished: true)
+    }
+
+    /// “Click Archive”, when exactly one thing in the front window has that name. nil leaves it to the model.
+    private func press(_ text: String) async throws -> Ending? {
+        guard !dryRun, Quick.pressed(text) != nil, world.prompt() == nil else { return nil }
+        let now = await glance()
+        guard let c = Quick.spot(text, in: now.controls) else { return nil }
+        let s = Screen.frame
+        let a = Action(left: "", action: .click, target: String(c.label.prefix(80)), risky: false, x: Int(((c.frame.midX - s.minX) / s.width * 1000).rounded()), y: Int(((c.frame.midY - s.minY) / s.height * 1000).rounded()))
+        guard consequence(of: a, in: now.controls, window: now.front) == nil else { return nil }
+        (acted, phase, caption, aim) = (true, .acting, a.caption, try? Hands.point(a))
+        let t = Date()
+        history = ["1. \(a.summary) in \(now.front)"]
+        do {
+            let done = try await world.act(a, on: c)
+            _ = await world.settle(max: Double(max(settle, 50)) / 1000)
+            let next = await glance()
+            guard done.proof == .confirmed || next.state != now.state else { throw ModelError("no visible change") }
+            steps = [Step(id: 1, action: a, act: Date().timeIntervalSince(t))]
+            return corrections.isEmpty && !takenOver ? Ending(text: "Clicked \(c.label.prefix(60)).", finished: true) : nil
+        } catch {
+            try Task.checkCancellation()
+            history = ["1. \(a.summary) (\(error.localizedDescription))"]
+            phase = .thinking
+            return nil
+        }
     }
 
     private func loop() async throws -> Ending {
@@ -512,11 +603,11 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
 
     /// The screen at one moment.
     private struct Look {
-        var names: [String], controls: [Control], minimized: [String] = [], commands: [String] = [], picture: Task<Shot, Error>? = nil, typist: String? = nil
+        var names: [String], controls: [Control], minimized: [String] = [], commands: [String] = [], picture: Task<Shot, Error>? = nil, typist: String? = nil, pageless = false
         var front: String { names.first ?? "none" }
         /// For the model: keys don't always go to the window in front.
         var said: String { front + (typist.map { ". Keys go to \($0), which has no window in front" } ?? "") }
-        var named: Bool { controls.filter { $0.role != "text" }.count >= 5 }
+        var named: Bool { !pageless && controls.filter { $0.role != "text" }.count >= 5 }
         /// What can be read, to tell whether anything changed. Empty when the window names nothing.
         var state: String { controls.isEmpty ? "" : (names + controls.map { "\($0.role)|\($0.label)|\($0.value)|\($0.frame.integral)" }).joined(separator: "\n") }
         /// Where everything is, whatever it holds.
@@ -530,9 +621,11 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
 
     /// Names only, which takes milliseconds.
     private func glance() async -> Look {
+        if running { world.seek(said.joined(separator: " ")) }
         let names = world.names(at: nil)
         let typist = world.typist()
-        return Look(names: names, controls: await contents(of: names.first ?? "none"), typist: typist)
+        let controls = await contents(of: names.first ?? "none")
+        return Look(names: names, controls: controls, typist: typist, pageless: world.pageless)
     }
 
     private func look() async throws -> Look {
@@ -540,9 +633,10 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         var l = await glance()
         async let minimized = world.minimized()
         async let commands = commands()
+        pages.read(Pages.lines(l.controls), in: l.front, more: Pages.more(l.controls))
+        if pages.wantsRest(of: l.front), let r = await Labels.below(Pages.longer(l.controls)) { pages.rest(Pages.lines(r.words), in: l.front, whole: r.whole) }
         (l.minimized, l.commands) = await (minimized, commands)
         l.picture = picture
-        read(l.controls, in: l.front)
         return l
     }
 
@@ -558,12 +652,14 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
             try await Task.sleep(for: .milliseconds(300))
         }
         if phase == .paused { (status, phase) = (latest, .thinking) }
-        let now: Look, reply: Reply
-        if history.isEmpty, let a = ahead, a.task == task, let r = try? await a.work.value, !r.0.state.isEmpty, r.0.state == (await glance()).state {
-            (now, reply) = r
+        let now: Look, feed: Feed
+        if history.isEmpty, let a = ahead, a.task == task, let l = try? await a.work.value, a.feed.whole != nil, !l.state.isEmpty, l.state == (await glance()).state {
+            (now, feed, ahead) = (l, a.feed, nil)
             blind = now.named  // Worked out while they were still talking
         } else {
+            unlikely()
             now = try await look()
+            feed = Feed()
             if unseen, let last = history.last, let before {
                 let shot = try await now.picture!.value  // Nothing it named had changed, so go by the picture
                 worked = shot.differs(from: before)
@@ -573,40 +669,56 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
             // Names say nearly everything, and reading the picture takes as long as all the rest. It is shown when they don't, or when something went wrong.
             let stuck = blind || doubts > 0 || (rethink && !history.isEmpty) || history.last?.hasSuffix("(no visible change)") == true
             blind = !stuck && now.named
-            reply = try await model().next(task: task, earlier: turns, steps: history, window: now.said, windows: now.names, minimized: now.minimized, controls: now.controls, commands: now.commands, notes: recall(now.controls), jpeg: blind ? nil : now.picture!.value.jpeg)
+            think(task, about: now, picture: blind ? nil : try await now.picture!.value, into: feed)
         }
-        ahead = nil
+        defer { feed.cancel() }  // Whatever it still had to say no longer fits
+        let capture = lap()
+        let begins = try await feed.step(0)
+        let thought = lap()
         let shot = try await now.picture!.value  // Before anything is touched
         previous = before ?? first ?? shot
         before = shot
         if first == nil { first = shot }
-        let capture = max(0, lap() - reply.total)
         try await hush()  // Never act or reply over someone talking.
         rethink = false
         status = latest
 
-        let plan = reply.plan
         shaky = false
-        if plan.steps.isEmpty, !plan.finished, blind { return nil }  // It asks to see the screen
-        blind = false
-        if plan.steps.isEmpty, !plan.finished {
-            idleLooks += 1
-            if idleLooks > 2 { return Ending(text: plan.say ?? "I couldn't work out what to do next.", finished: false) }
-            history.append("You gave no step, though the task isn't finished. Give one, ask, or give say if it is finished.")
-            rethink = true
-            return nil
+        guard begins != nil else {
+            let plan = try await feed.whole!.value.plan
+            if !plan.finished, blind { return nil }  // It asks to see the screen
+            blind = false
+            if !plan.finished {
+                idleLooks += 1
+                if idleLooks > 2 { return Ending(text: "I couldn't work out what to do next.", finished: false) }
+                history.append("You gave no step, though the task isn't finished. Give one, ask, or give say if it is finished.")
+                rethink = true
+                return nil
+            }
+            idleLooks = 0
+            return try await finish(plan, from: now, to: now, sure: true)
         }
+        blind = false
         idleLooks = 0
-        let timing = (capture: capture, first: reply.firstToken, rest: reply.total - reply.firstToken)
-        let r = try await run(plan.steps, seen: now, timing: timing)
-        if Model.trace { print(String(format: "TRACE look %.2f act %.2f steps %d", capture, lap(), plan.steps.count)) }
+        let r = try await run(feed, seen: now, timing: (capture: capture, think: thought))
+        if Model.trace { print(String(format: "TRACE look %.2f first step %.2f act %.2f", capture, thought, lap())) }
         if let end = r.ending { return end }
-        guard r.through, plan.finished else { return nil }
+        guard r.through else { return nil }
+        let plan = try await feed.whole!.value.plan
+        guard plan.finished else { return nil }
+        if steps.last?.action.tool?.reads == true { return nil }  // Written before it had read the answer, so it can't hold it
         return try await finish(plan, from: now, to: r.look, sure: r.sure)
     }
 
-    private func model() -> Model {
-        Model(effort: Model.plain(effort), facts: memory.facts, now: world.now, tools: !world.demo)
+    /// Two of the last few steps failed or changed nothing, it went in a circle, or it wasn't done after all. One slip is often put right without much thought.
+    private var stuck: Bool {
+        func has(_ l: String, _ marks: [String]) -> Bool { marks.contains(where: l.contains) }
+        return history.suffix(4).filter { has($0, ["(no visible change)", "(failed: ", " failed: "]) }.count > 1 || history.last.map { has($0, ["You are repeating yourself", "You have now made this same change", "probably not done"]) } == true
+    }
+
+    /// On Auto, it thinks longer only when stuck.
+    private func model(stuck: Bool = false) -> Model {
+        Model(effort: stuck && effort == "auto" ? "high" : Model.plain(effort), facts: memory.facts, now: world.now, tools: !world.demo)
     }
 
     /// The app that keys go to.
@@ -619,9 +731,11 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
     }
 
     /// Takes the steps one after another, for as long as the screen goes along. `through`: all were taken. `sure`: each is known to have worked.
-    private func run(_ list: [Action], seen start: Look, timing: (capture: Double, first: Double, rest: Double)) async throws -> (through: Bool, sure: Bool, look: Look, ending: Ending?) {
+    private func run(_ feed: Feed, seen start: Look, timing: (capture: Double, think: Double)) async throws -> (through: Bool, sure: Bool, look: Look, ending: Ending?) {
         var now = start, sure = true, meant = keyboard(start)
-        for (i, wanted) in list.enumerated() {
+        var i = -1
+        while let wanted = try await feed.step(i + 1) {
+            i += 1
             try Task.checkCancellation()
             var a = wanted, on: Control?
             if let id = a.id, ![.window, .open_app, .key, .use, .draw, .menu].contains(a.action), start.controls.indices.contains(id - 1) {
@@ -657,28 +771,40 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
             }
             if a.action == .open_app { meant = a.text ?? "" } else if a.action == .window, ["front", "restore"].contains(a.text) { meant = a.target.components(separatedBy: " “")[0] } else if a.action != .key, a.action != .type || a.text?.lowercased().contains("cmd+tab") == true { meant = "" }
             caption = a.caption
-            let step = Step(id: steps.count + 1, action: a, capture: i == 0 ? timing.capture : 0, firstToken: i == 0 ? timing.first : 0, generate: i == 0 ? timing.rest : 0)
+            let step = Step(id: steps.count + 1, action: a, capture: i == 0 ? timing.capture : 0, firstToken: i == 0 ? timing.think : 0)
             switch try await take(a, on: on, step: step, now: now) {
             case .end(let e): return (false, false, now, e)
             case .look: worked = false; return (false, false, now, nil)
             case .still: continue
             case .did(let confirmed):
                 if a.tool?.reads != true, a.action != .wait { balked = false }
-                let next = await glance()
+                var next = await glance()
+                if Desk.waits(next.names), !Desk.waits(now.names) {  // Never left open: everything else is out of reach behind it
+                    _ = try? await world.perform(Action(left: "", action: .key, target: "", risky: false, text: "escape"))
+                    for _ in 0..<15 where Desk.waits(next.names) { try await Task.sleep(for: .milliseconds(100)); next = await glance() }
+                    guard !Desk.waits(next.names) else { return (false, false, next, Ending(text: "macOS is stuck opening split screen, so I stopped. If Escape doesn't close it, run “killall Dock” in Terminal.", finished: false)) }
+                    history.append("That opened split screen, which was closed again. Put windows side by side with window, text left or right")
+                    return (false, false, next, nil)
+                }
                 let change = Windows.change(from: now.names, to: next.names) + (now.front == next.front ? Control.change(from: now.controls, to: next.controls) : "")
-                read(next.controls, in: next.front)
+                pages.read(Pages.lines(next.controls), in: next.front, scrolled: a.action == .scroll, more: Pages.more(next.controls))
                 let same = change.isEmpty && now.state == next.state
                 if !change.isEmpty { history[history.count - 1] += " (screen changed\(change))" }
                 else if let q = Self.quiet(a) { history[history.count - 1] += q }
                 else if !same { history[history.count - 1] += " (screen changed)" }
-                unseen = same && !confirmed && Self.quiet(a) == nil && a.action != .wait
+                // Typing already went to this field, so a click on it has nothing to change
+                let ready = same && a.action == .click && { $0?.role == "field" && $0?.focused == true }(a.lands(among: next.controls))
+                if ready { history[history.count - 1] += " (typing goes here now, so type)" }
+                unseen = same && !confirmed && !ready && Self.quiet(a) == nil && a.action != .wait
                 if unseen { sure = false }
                 // A question or an error came up, so what was said beforehand may not be true
                 if next.controls.contains(where: { $0.onReturn }), !now.controls.contains(where: { $0.onReturn }) { sure = false }
-                if a.action != .wait { worked = !unseen }
+                // A click that led somewhere else got there, which is not yet what was asked for. Sending closes a window, and is the last of it
+                if !confirmed, [.click, .double_click].contains(a.action), next.names.count >= now.names.count, consequence(of: a, in: now.controls, window: now.front) == nil, Self.moved(from: now.controls, to: next.controls) { sure = false }
+                if a.action != .wait, !ready { worked = !unseen }
                 if same, confirmed, a.action == .window {
                     history[history.count - 1] += ". The window is how it should be, so don't do this again"
-                    if steps.dropLast().last?.action.resembles(a) == true, list.count == 1 { return (true, true, next, Ending(text: "\(a.target.components(separatedBy: " “").first ?? a.target) is how you wanted it.", finished: true)) }
+                    if steps.dropLast().last?.action.resembles(a) == true, i == 0, try await feed.step(1) == nil { return (true, true, next, Ending(text: "\(a.target.components(separatedBy: " “").first ?? a.target) is how you wanted it.", finished: true)) }
                 }
                 if [.type, .fill].contains(a.action) {
                     let text = Reach.loose(a.text ?? "")
@@ -693,13 +819,16 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
                     history.append("You have now made this same change twice, so you are doing and undoing it. If the screen is how the Task wants it, you are done. Otherwise try another way.")
                     return (false, false, now, nil)
                 }
+                // Archiving ten messages is the same click ten times, each with a new result.
+                if seen.isEmpty { seen.insert(now.state) }
+                if next.state.isEmpty || !seen.insert(next.state).inserted { stale.insert(steps.count) }
                 if repeats(a) {
                     if warned { return (false, false, now, Ending(text: "I'm going in circles, so I stopped.", finished: false)) }
                     (warned, rethink, resumedAt) = (true, true, steps.count)
                     history.append("You are repeating yourself and it isn't working. Do something different: another control, a shortcut, a menu, or scroll.")
                     return (false, false, now, nil)
                 }
-                if unseen, ![.key, .type].contains(a.action) { return (i == list.count - 1, false, now, nil) }  // It may not have worked, so look before building on it
+                if unseen, ![.key, .type].contains(a.action) { return (try await feed.step(i + 1) == nil, false, now, nil) }  // It may not have worked, so look before building on it
             }
         }
         return (true, sure, now, nil)
@@ -708,7 +837,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
     /// Three of the last six steps being the same one means it is going in circles.
     private func repeats(_ a: Action) -> Bool {
         guard a.action != .scroll, a.action != .wait else { return false }
-        let recent = steps.dropFirst(resumedAt)
+        let recent = steps.dropFirst(resumedAt).filter { stale.contains($0.id) || $0.action.action == .fill }
         return recent.suffix(6).filter { $0.action.resembles(a) }.count >= 3 || (a.action == .fill && recent.suffix(3).filter { $0.action.resembles(a) && $0.action.text == a.text }.count >= 2)
     }
 
@@ -757,6 +886,10 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
             history.append("\(n). " + (placed.isEmpty ? marks.isEmpty ? "cleared the marks" : "draw failed: no mark had a place. Give an id, or x,y and x2,y2" : "drawn: " + placed.map(\.summary).joined(separator: "; ")))
             if placed.isEmpty, !marks.isEmpty { rethink = true; return .look }
             worked = true
+            if now.named, marks.contains(where: { $0.id == nil }), !steps.dropLast().contains(where: { $0.action.action == .draw }) {  // Placed by eye among things with names: easily one row off
+                history[history.count - 1] += ". Placed by x,y: if that isn't the right thing, draw it again by id"
+                return .look
+            }
             return .still
         }
         // Asked to be shown: getting to the window is fine, pressing things in it isn't.
@@ -770,6 +903,13 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         if a.action == .use, a.tool == .web, now.controls.contains(where: { $0.role == "field" && Web.same($0.value, a.text ?? "") }) {
             steps.append(step)
             history.append("\(n). Not needed: that page is already open. Read what is here, scroll to words on it, or answer")
+            rethink = true
+            return .look
+        }
+        // Commands can do anything to a Mac, and hardly any of it shows. Only for those who asked for one.
+        if a.action == .open_app, Gate.isTerminal(a.text ?? ""), !Gate.wantsTerminal(said) {
+            steps.append(step)
+            history.append("\(n). Not done: \(a.summary). The user didn't ask for a command. Do it in the app itself, a menu or System Settings")
             rethink = true
             return .look
         }
@@ -868,7 +1008,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
     /// Every number in an answer, and some of its words, are on screen or were read.
     private func grounded(_ say: String, in now: Look) -> Bool {
         func words(_ s: String) -> [String] { s.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init) }
-        let seen = Set(words((said + now.controls.map { $0.label + " " + $0.value } + now.names + notesRead.map(\.line) + history + turns.flatMap { [$0.request, $0.outcome] + $0.steps } + memory.facts).joined(separator: " ")))
+        let seen = Set(words((said + now.controls.map { $0.label + " " + $0.value } + now.names + pages.all.flatMap(\.lines) + history + turns.flatMap { [$0.request, $0.outcome] + $0.steps } + memory.facts).joined(separator: " ")))
         let w = words(say), numbers = w.filter { $0.contains(where: \.isNumber) }, names = w.filter { $0.count > 4 && seen.contains($0) }
         return numbers.allSatisfy(seen.contains) && !(numbers.isEmpty && names.isEmpty)
     }
@@ -924,8 +1064,27 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         // A result worked out before the steps ran may not be what the screen says.
         let numbers = say.map { !$0.contains(where: \.isNumber) || grounded($0, in: now) } ?? true
         // Every step visibly did something, or this follows a fresh look after steps that did, or it answers a question with what is there to read.
-        let proven = doubts == 0 && !balked && !unsent && numbers && (plan.steps.isEmpty ? worked || (steps.isEmpty && isQuestion && say.map { grounded($0, in: now) } == true) : sure)
-        if proven, let say { return Ending(text: say, finished: true) }
+        // Its own marks are never in the pictures it gets, but it knows whether it drew them
+        let drew = plan.steps.isEmpty && steps.last?.action.action == .draw && history.last?.contains(" drawn: ") == true
+        let proven = doubts == 0 && (!plan.hurried || drew) && !balked && !unsent && numbers && (plan.steps.isEmpty ? worked || drew || (steps.isEmpty && isQuestion && say.map { grounded($0, in: now) } == true) : sure)
+        if proven, let say {
+            if combed < 3, !steps.isEmpty, Self.severalThings(said.joined(separator: " ")) {  // Easily taken for finished after the first of them
+                status = "Checking nothing was left out…"
+                checking = true
+                defer { checking = false }
+                let left = (try? await Model(effort: "off").leftOut(of: task, steps: history, say: say, showing: now.controls.filter { $0.role != "text" && !$0.label.isEmpty }.prefix(80).map { "\($0.role) “\($0.label.prefix(60))”" + ($0.value.isEmpty ? "" : " = \($0.value.prefix(40))") })) ?? []
+                try Task.checkCancellation()
+                try await hush()
+                status = latest
+                if !left.isEmpty {
+                    combed += 1
+                    history.append("Not finished yet. Still to do: \(left.joined(separator: "; "))")
+                    rethink = true
+                    return nil
+                }
+            }
+            return Ending(text: say, finished: true)
+        }
 
         status = "Checking it worked…"
         checking = true
@@ -949,6 +1108,18 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         }
     }
 
+    /// Whether most of what can be pressed is new.
+    static func moved(from old: [Control], to new: [Control]) -> Bool {
+        let was = Set(old.map { "\($0.role)|\($0.label)" }), can = new.filter { !["text", "row", "scroll area"].contains($0.role) && !$0.label.isEmpty }
+        let came = can.filter { !was.contains("\($0.role)|\($0.label)") }.count
+        return came >= 4 && came * 3 >= can.count
+    }
+
+    /// Whether a request names more than one thing to do.
+    static func severalThings(_ s: String) -> Bool {
+        s.split(separator: " ").count > 5 && s.range(of: #"\b(and|then|also|all|every|everything|each|both|except|but|two|three|four|five|six|seven|eight|nine|ten)\b|[,;.] \w"#, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
     /// What the front window holds. Web pages and apps that were covered hand over their contents a moment late, and at first only their title.
     private func contents(of window: String) async -> [Control] {
         var found = await world.controls()
@@ -961,23 +1132,6 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         }
         if found.count < 4 { bare.insert(window) }  // It really is that empty, so don't wait again
         return found
-    }
-
-    /// Keeps what was read, since the next screen may cover it.
-    private func read(_ controls: [Control], in window: String) {
-        for c in controls where c.label.count >= 25 && c.role != "menu item" {
-            let line = String(c.label.prefix(700)).replacingOccurrences(of: "\n", with: " ")
-            notesRead.removeAll { $0.window == window && $0.line == line }
-            notesRead.append((window, line))
-        }
-        if notesRead.count > 60 { notesRead.removeFirst(notesRead.count - 60) }
-    }
-
-    /// What was read earlier and isn't on screen now.
-    private func recall(_ controls: [Control]) -> [String] {
-        let here = Set(controls.map { String($0.label.prefix(700)).replacingOccurrences(of: "\n", with: " ") })
-        let old = notesRead.filter { !here.contains($0.line) }.suffix(30)
-        return Dictionary(grouping: old, by: \.window).sorted { $0.key < $1.key }.map { "\($0.key): " + $0.value.map(\.line).joined(separator: " | ") }
     }
 
     /// What a step would send, pay, delete or run, whatever the model calls it.

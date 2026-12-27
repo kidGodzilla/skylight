@@ -166,7 +166,7 @@ import FluidAudio
             if !asleep {
                 if let l = likely, l != letters { retract() }
                 if !same || settled { onPartial(heard.text) }
-                let whole = Phrase.of(heard.text) >= .ready && !heard.trailing(Double(after.lastVoice - after.first) / 16_000)
+                let whole = Phrase.of(heard.text) >= .open && !heard.trailing(Double(after.lastVoice - after.first) / 16_000)
                 if likely == nil, whole, settled ? after.lastVoice == now.lastVoice : same && silent > 0.35 { likely = letters; onLikely(heard.text) }
             }
             if !settled, same, silent > Self.wait(heard, voiceUntil: nil) + 0.25, silent > 0.7 { try await send() }

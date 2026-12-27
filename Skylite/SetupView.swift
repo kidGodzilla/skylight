@@ -258,6 +258,8 @@ struct SetupPage: View {
     private var go: Act { Act(title: "Continue", enabled: setup.canContinue) { setup.next() } }
     private var settings: Act { Act(title: "Open Settings") { setup.openSettings() } }
 
+    private var stale: Act { Act(title: "Already on? Ask again") { setup.askAgain() } }
+
     private var welcome: Page {
         var p = Page(word: "Skylight", title: "Say it, and your Mac does it",
                      text: "Skylight lives in the notch. It sees the screen, and clicks and types for you. Everything runs on this Mac.",
@@ -283,7 +285,7 @@ struct SetupPage: View {
             Page(word: "Waiting", tone: .gold, title: "Switch on Skylight",
                  text: "In System Settings, switch on Skylight under Screen & System Audio Recording. Then reopen Skylight.",
                  note: "Setup carries on from this step.",
-                 main: settings, second: Act(title: "Reopen Skylight") { setup.reopen() }, power: 0.5, reach: 0.55)
+                 main: settings, second: Act(title: "Reopen Skylight") { setup.reopen() }, quiet: stale, power: 0.5, reach: 0.55)
         case .needed:
             Page(word: "Screen", title: "Let it see the screen",
                  text: "Skylight looks at the screen to find what to click. What it sees stays on this Mac.",
@@ -298,9 +300,9 @@ struct SetupPage: View {
             Page(word: "Allowed", title: "Skylight can click and type", main: go, power: 1, reach: 1)
         case .waiting, .denied:
             Page(word: "Waiting", tone: .gold, title: "Switch on Skylight",
-                 text: Setup.split ? "In System Settings, Privacy & Security, open System & App Protection Override and add Skylight. Allow all apps, or only the ones it should control. This window notices by itself."
+                 text: Setup.split ? "In System Settings, under System & App Protection Override, add Skylight if it isn’t there. Then open it and switch on Control Your Entire Mac and All Apps. This window notices by itself."
                     : "In System Settings, switch on Skylight under Accessibility. This window notices by itself.",
-                 main: settings, power: 0.5, reach: 0.55)
+                 main: settings, quiet: stale, power: 0.5, reach: 0.55)
         case .needed:
             Page(word: "Control", title: "Let it click and type",
                  text: "Skylight moves the pointer and types for you. Press Esc twice and it stops.",
@@ -314,11 +316,11 @@ struct SetupPage: View {
             Page(word: "Allowed", title: "Skylight can hear you", main: go, power: 1, reach: 1)
         case .waiting:
             Page(word: "Waiting", tone: .gold, title: "Choose Allow", text: "macOS is asking about the microphone.",
-                 second: settings, power: 0.5, reach: 0.55)
+                 second: settings, quiet: stale, power: 0.5, reach: 0.55)
         case .denied:
             Page(word: "Off", tone: .gold, title: "The microphone is off",
                  text: "In System Settings, switch on Skylight under Microphone. This window notices by itself.",
-                 main: settings, power: 0.5, reach: 0.55)
+                 main: settings, quiet: stale, power: 0.5, reach: 0.55)
         case .needed:
             Page(word: "Microphone", title: "Let it hear you",
                  text: "Skylight listens for tasks. Speech becomes words on this Mac. The notch has a button to turn the microphone off.",

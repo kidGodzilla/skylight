@@ -70,23 +70,32 @@ enum Desk {
             }
             set(w.element, kAXMinimizedAttribute, true)
             try await confirm("\(w.name) would not minimize") { read(w.element, kAXMinimizedAttribute) as? Bool == true }
-        case "maximize":
-            if full() { return "it already fills the screen" }
+        case "maximize", "left", "right", "top", "bottom":
+            let half = verb != "maximize"
+            if full() {
+                guard half else { return "it already fills the screen" }
+                set(w.element, "AXFullScreen", false)
+                try await until { !full() }
+                try await Task.sleep(for: .milliseconds(900))
+            }
             guard let old = frame(w.element) else { throw ModelError("\(w.name) can't be resized") }
             let top = NSScreen.screens.first?.frame.maxY ?? 0
             func flip(_ r: CGRect) -> CGRect { CGRect(x: r.minX, y: top - r.maxY, width: r.width, height: r.height) }  // Accessibility counts from the top
             func shared(_ s: NSScreen) -> CGFloat { let i = flip(s.frame).intersection(old); return i.isNull ? 0 : i.width * i.height }
             guard let screen = NSScreen.screens.max(by: { shared($0) < shared($1) }) else { throw ModelError("No main display") }
-            let room = flip(screen.visibleFrame)
-            func fills(_ r: CGRect) -> Bool { abs(r.width - room.width) < 24 && abs(r.height - room.height) < 24 }
+            let room = part(verb, of: flip(screen.visibleFrame))
+            func fills(_ r: CGRect) -> Bool { abs(r.width - room.width) < 24 && abs(r.height - room.height) < 24 && (!half || abs(r.minX - room.minX) < 24 && abs(r.minY - room.minY) < 24) }
             _ = try await perform("front", on: w)
-            if fills(old) { return "it was already maximized" }
+            if fills(old) { return half ? "it was already on the \(verb) half" : "it was already maximized" }
             move(w.element, to: room)
             try await until { frame(w.element).map(fills) ?? false }
-            if frame(w.element) == old, sizes.contains(where: { CFEqual($0.window, w.element) }) { return "it was already as big as this window goes" }
+            if !half, frame(w.element) == old, sizes.contains(where: { CFEqual($0.window, w.element) }) { return "it was already as big as this window goes" }
             guard let new = frame(w.element), new != old else { throw ModelError("\(w.name) would not change size") }
-            sizes.removeAll { CFEqual($0.window, w.element) }
-            sizes.append((w.element, old))
+            if !half || !sizes.contains(where: { CFEqual($0.window, w.element) }) {  // From one half to the other, the size to go back to stays the first one
+                sizes.removeAll { CFEqual($0.window, w.element) }
+                sizes.append((w.element, old))
+            }
+            if half { return fills(new) ? "it is on the \(verb) half now" : "it is on the \(verb) side, but this window can't be exactly half the screen" }
             return fills(new) ? "it is maximized now" : "it is as big as this window goes"
         case "restore" where !w.minimized && sizes.contains { CFEqual($0.window, w.element) }:
             let old = sizes.first { CFEqual($0.window, w.element) }!.frame
@@ -111,10 +120,27 @@ enum Desk {
             try await confirm("\(w.name) would not change full screen") { full() == on }
             try await Task.sleep(for: .milliseconds(900))  // The slide to its own space
             return on ? "it is full screen now" : "it is no longer full screen"
-        default: throw ModelError("text must be one of minimize, maximize, restore, close, front, fullscreen, exit fullscreen")
+        default: throw ModelError("text must be one of minimize, maximize, left, right, top, bottom, restore, close, front, fullscreen, exit fullscreen")
         }
         return nil
     }
+
+    /// The part of the screen a window is put in, measured from the top.
+    static func part(_ verb: String, of r: CGRect) -> CGRect {
+        let w = (r.width / 2).rounded(.down), h = (r.height / 2).rounded(.down)
+        switch verb {
+        case "left": return CGRect(x: r.minX, y: r.minY, width: w, height: r.height)
+        case "right": return CGRect(x: r.maxX - w, y: r.minY, width: w, height: r.height)
+        case "top": return CGRect(x: r.minX, y: r.minY, width: r.width, height: h)
+        case "bottom": return CGRect(x: r.minX, y: r.maxY - h, width: r.width, height: h)
+        default: return r
+        }
+    }
+
+    /// macOS's split screen waits for a second window to be picked, with the desktop out of reach until then. Left open, it can take every window with it.
+    static let chooser = "half-backdrop"
+    static func waits(_ names: [String]) -> Bool { names.contains { $0.hasPrefix("Dock “\(chooser)") } }
+    static func splits(_ path: String) -> Bool { path.lowercased().contains("full screen tile") }
 
     /// The first click on a window at the back often only brings it forward, and the button under it never hears about it. So bring it forward first.
     static func bringForward(at p: CGPoint) async throws {

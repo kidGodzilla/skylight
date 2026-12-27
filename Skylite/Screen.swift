@@ -6,6 +6,38 @@ import UniformTypeIdentifiers
 struct Shot {
     var jpeg: Data
     var thumb: [UInt8]  // 64x40 gray, for change detection
+    var full: CGImage?  // As sharp as it was taken, for a closer look
+
+    init(jpeg: Data, thumb: [UInt8]) { (self.jpeg, self.thumb) = (jpeg, thumb) }
+    init(of image: CGImage, width: Int) throws {
+        let small = image.width > width ? Self.scaled(image, to: width) ?? image : image
+        (jpeg, thumb, full) = (try Self.encode(small), Self.thumb(of: small), image)
+    }
+
+    /// Half the screen around a point (0 to 1000 each way), and the part of the screen it shows, measured the same way.
+    func closer(_ x: Int, _ y: Int) -> (jpeg: Data, area: CGRect)? {
+        guard let full, full.width >= 1200 else { return nil }
+        let area = CGRect(x: min(max(x - 250, 0), 500), y: min(max(y - 250, 0), 500), width: 500, height: 500)
+        let k = (Double(full.width) / 1000, Double(full.height) / 1000)
+        guard let part = full.cropping(to: CGRect(x: area.minX * k.0, y: area.minY * k.1, width: area.width * k.0, height: area.height * k.1).integral),
+              let jpeg = try? Self.encode(part.width > 1024 ? Self.scaled(part, to: 1024) ?? part : part) else { return nil }
+        return (jpeg, area)
+    }
+
+    private static func scaled(_ i: CGImage, to width: Int) -> CGImage? {
+        let h = Int((Double(width) * Double(i.height) / Double(i.width)).rounded())
+        guard let g = CGContext(data: nil, width: width, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        g.interpolationQuality = .high
+        g.draw(i, in: CGRect(x: 0, y: 0, width: width, height: h))
+        return g.makeImage()
+    }
+    private static func encode(_ image: CGImage) throws -> Data {
+        let data = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else { throw ModelError("JPEG encoder unavailable") }
+        CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: 0.75] as CFDictionary)
+        guard CGImageDestinationFinalize(dest) else { throw ModelError("JPEG encode failed") }
+        return data as Data
+    }
 
     static func thumb(of image: CGImage) -> [UInt8] {
         var thumb = [UInt8](repeating: 0, count: 64 * 40)
@@ -47,6 +79,7 @@ enum Windows {
         }
     }
 
+    static func frames() -> [CGRect] { all().map(\.frame) }
     static func frontApp() -> pid_t? { all().first?.info[kCGWindowOwnerPID as String] as? Int32 }
     static func frontFrame() -> CGRect? { all().first?.frame }
 
@@ -98,19 +131,10 @@ final class Screen {
     func capture(width: Int) async throws -> Shot {
         if filter == nil || shown != Self.display { try await prepare() }
         let size = Self.frame.size
-        let config = SCStreamConfiguration()
-        config.width = width
-        config.height = Int(Double(width) * size.height / size.width)
+        let config = SCStreamConfiguration(), whole = max(width, min(2560, CGDisplayCopyDisplayMode(shown)?.pixelWidth ?? width))
+        config.width = whole
+        config.height = Int(Double(whole) * size.height / size.width)
         config.showsCursor = false
-        let image = try await SCScreenshotManager.captureImage(contentFilter: filter!, configuration: config)
-
-        let data = NSMutableData()
-        guard let dest = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else {
-            throw ModelError("JPEG encoder unavailable")
-        }
-        CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: 0.75] as CFDictionary)
-        guard CGImageDestinationFinalize(dest) else { throw ModelError("JPEG encode failed") }
-
-        return Shot(jpeg: data as Data, thumb: Shot.thumb(of: image))
+        return try Shot(of: try await SCScreenshotManager.captureImage(contentFilter: filter!, configuration: config), width: width)
     }
 }

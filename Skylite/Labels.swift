@@ -74,7 +74,7 @@ enum AX {
 enum Labels {
     private static let roles: [String: String] = [
         "AXButton": "button", "AXMenuButton": "menu button", "AXPopUpButton": "menu button", "AXCheckBox": "checkbox", "AXRadioButton": "option",
-        "AXTextField": "field", "AXTextArea": "field", "AXSearchField": "field", "AXComboBox": "field", "AXDateTimeArea": "field", "AXLink": "link", "AXRow": "row", "AXCell": "row",
+        "AXTextField": "field", "AXTextArea": "field", "AXSearchField": "field", "AXComboBox": "field", "AXDateTimeArea": "field", "AXDateField": "field", "AXTimeField": "field", "AXLink": "link", "AXRow": "row", "AXCell": "row",
         "AXStaticText": "text", "AXHeading": "text", "AXSlider": "slider", "AXDisclosureTriangle": "button", "AXSwitch": "switch", "AXMenuItem": "menu item",
     ]
     private static let wanted = [kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute, kAXPositionAttribute,
@@ -83,13 +83,24 @@ enum Labels {
                                 kAXSizeAttribute, kAXEnabledAttribute, kAXPlaceholderValueAttribute, kAXHelpAttribute] as [String]
 
     /// What the walk found. A page that was covered, or is still loading, is late: more will come.
-    struct Found { var controls: [Control] = [], late = false, seconds = 0.0 }
+    struct Found { var controls: [Control] = [], late = false, seconds = 0.0, page = false }
 
     @MainActor private static var asked: Set<pid_t> = []
     /// Electron apps keep their names to themselves until asked.
     @MainActor static func wake(_ pid: pid_t) async {
         guard pid != AX.me, asked.insert(pid).inserted else { return }
-        await AX.run(pid) { _ = AX.set(AXUIElementCreateApplication(pid), "AXManualAccessibility", kCFBooleanTrue) }
+        let browser = isBrowser(pid)
+        await AX.run(pid) {
+            let app = AXUIElementCreateApplication(pid)
+            _ = AX.set(app, "AXManualAccessibility", kCFBooleanTrue)
+            // Chrome refuses that one. It listens to this one, and starts on its page when its role is read. Asked once: asking again starts it over.
+            if browser { _ = AX.set(app, "AXEnhancedUserInterface", kCFBooleanTrue); _ = AX.string(app, kAXRoleAttribute) }
+        }
+    }
+    /// Chrome and its relatives, and the web apps they install.
+    @MainActor static func isBrowser(_ pid: pid_t) -> Bool {
+        let id = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? ""
+        return ["com.google.Chrome", "org.chromium.Chromium", "com.microsoft.edgemac", "com.brave.Browser", "com.vivaldi.Vivaldi", "company.thebrowser.", "com.operasoftware.Opera"].contains(where: id.hasPrefix)
     }
 
     /// Walks the front window, nearest things first, for a fraction of a second at most.
@@ -104,14 +115,15 @@ enum Labels {
         var web = false
     }
 
-    static func look(_ app: AXUIElement, in screen: CGRect, budget: Double = 0.35) -> Found {
+    /// `root`: a menu or panel to read instead of the front window.
+    static func look(_ app: AXUIElement, in screen: CGRect, budget: Double = 0.35, root: AXUIElement? = nil) -> Found {
         let begun = Date(), end = begun.addingTimeInterval(budget)
         var found = Found()
-        guard let window = AX.front(app) else { return found }
+        guard let window = root ?? AX.front(app) else { return found }
         // An open menu is in front of everything, then small panels, then the window.
         var queue: [Spot] = [], beside: [Spot] = []
-        if let f = AX.element(app, kAXFocusedUIElementAttribute), let menu = top(menu: f) { queue.append(Spot(e: menu, clip: screen, path: [0])) }
-        for (i, w) in AX.list(app, kAXWindowsAttribute).prefix(12).enumerated() where !CFEqual(w, window) {
+        if root == nil, let f = AX.element(app, kAXFocusedUIElementAttribute), let menu = top(menu: f) { queue.append(Spot(e: menu, clip: screen, path: [0])) }
+        for (i, w) in (root == nil ? AX.list(app, kAXWindowsAttribute) : []).prefix(12).enumerated() where !CFEqual(w, window) {
             let a = AX.all(w, [kAXRoleAttribute, kAXSubroleAttribute])
             let sub = a[kAXSubroleAttribute] as? String ?? ""
             if a[kAXRoleAttribute] as? String == "AXPopover" || sub == "AXSystemDialog" { queue.append(Spot(e: w, clip: screen, path: [1, i])) }
@@ -131,6 +143,7 @@ enum Labels {
             if let frame, frame.width > 0, frame.height > 0, visible.isNull || visible.width < 3 || visible.height < 3 { continue }
             if ["AXCloseButton", "AXMinimizeButton", "AXZoomButton", "AXFullScreenButton"].contains(sub) || role == "AXScrollBar" { continue }  // The window action and scrolling do these
             var kids = a[kAXChildrenAttribute] as? [AXUIElement] ?? []
+            if role == "AXWebArea" { found.page = true }
             if role == "AXWebArea", a["AXElementBusy"] as? Bool == true || kids.isEmpty { found.late = true }
             if role == "AXGroup", kids.isEmpty, let frame, frame.width > 300, frame.height > 200, name(a).isEmpty { found.late = true }  // Where a page goes before it arrives
             if s.behind, role == "AXRow" { continue }
@@ -143,6 +156,8 @@ enum Labels {
             if let kind, let frame, frame.width > 3, frame.height > 3, a[kAXEnabledAttribute] as? Bool != false, !(s.behind && kind != "text") {
                 let secret = sub == "AXSecureTextField", isRow = kind == "row"
                 var label = own.isEmpty && sub == "AXSearchField" ? "Search" : own, value = secret ? "" : AX.text(a[kAXValueAttribute])
+                if role == "AXHeading", !own.isEmpty { value = "" }  // How deep a heading it is, which means nothing here
+                if DateBox.roles.contains(role), let v = DateBox.holds(s.e) { value = v }
                 if kind == "text" { (label, value) = label.isEmpty ? (value, "") : (label, value == label ? "" : value) }  // Some name what they show: “Total”, holding 893
                 if ["checkbox", "switch", "option"].contains(kind) { value = value == "1" ? "on" : value == "0" ? "off" : "" }
                 if kind == "tab" { value = value == "1" || a[kAXSelectedAttribute] as? Bool == true ? "selected" : "" }
@@ -193,7 +208,7 @@ enum Labels {
         }
         for r in rows.values where out.indices.contains(r.at) {
             let words = r.words.sorted { $0.path.lexicographicallyPrecedes($1.path) }.map(\.text).filter { !$0.isEmpty }
-            if !words.isEmpty { out[r.at].c.label = words.prefix(5).joined(separator: ", ") }
+            if !words.isEmpty { out[r.at].c.label = words.prefix(columns).joined(separator: ", ") }
         }
         found.controls = tidy(out.sorted { $0.path.lexicographicallyPrecedes($1.path) }.map(\.c))
         let names = Dictionary(grouping: found.controls.indices, by: { found.controls[$0].role + "|" + found.controls[$0].label })
@@ -201,6 +216,29 @@ enum Labels {
         if found.controls.count < 4, found.controls.allSatisfy({ $0.role == "text" }) { found.late = true }
         found.seconds = Date().timeIntervalSince(begun)
         return found
+    }
+
+    /// The words of a web page below what can be seen. A page knows all of itself, so there is no need to scroll to read it.
+    static func below(_ area: Control?, budget: Double = 0.15) async -> (words: [Control], whole: Bool)? {
+        guard let area, let e = area.element else { return nil }
+        return await AX.run(AX.pid(e)) {
+            guard let page = AX.list(e, kAXChildrenAttribute).first(where: { AX.string($0, kAXRoleAttribute) == "AXWebArea" }), let seen = AX.frame(e) else { return nil }
+            let end = Date().addingTimeInterval(budget)
+            var out: [(c: Control, path: [Int])] = [], queue: [(e: AXUIElement, path: [Int])] = [(page, [])], at = 0, size = 0
+            while at < queue.count, at < 3000, size < 5000, Date() < end {
+                let (x, path) = queue[at]; at += 1
+                let a = AX.all(x, wanted), role = a[kAXRoleAttribute] as? String ?? "", frame = AX.rect(a)
+                if let frame, frame.height > 0, frame.maxY <= seen.maxY { continue }  // Seen, or scrolled past
+                if DateBox.roles.contains(role) { continue }  // Its slashes say nothing
+                if role == "AXStaticText" {
+                    let own = name(a), s = own.isEmpty ? AX.text(a[kAXValueAttribute]) : own
+                    if let frame, frame.width > 3, frame.minY > seen.maxY - 3, !s.isEmpty { out.append((Control(role: "text", label: s, frame: frame), path)); size += s.count }
+                    continue
+                }
+                for (i, k) in (a[kAXChildrenAttribute] as? [AXUIElement] ?? []).enumerated() { queue.append((k, path + [i])) }
+            }
+            return (out.sorted { $0.path.lexicographicallyPrecedes($1.path) }.map(\.c), at >= queue.count)
+        }
     }
 
     /// The thing with these words in it, on screen or not. The whole name beats a whole word, which beats a part: “Item 12” isn't “Item 120”.
@@ -248,12 +286,15 @@ enum Labels {
         let b = AX.all(inside, named), role = b[kAXRoleAttribute] as? String ?? ""
         let kind = role == "AXWebArea" ? "page" : ["AXTable", "AXOutline", "AXList"].contains(role) ? "list" : role == "AXTextArea" ? "text" : "area"
         let own = name(a)
-        var c = Control(role: "scroll area", label: own.isEmpty ? name(b).isEmpty ? kind : name(b) : own, value: more, frame: visible)
+        var rows: CFIndex = 0
+        if ["AXTable", "AXOutline"].contains(role) { AXUIElementGetAttributeValueCount(inside, kAXRowsAttribute as CFString, &rows) }  // Only some of them are listed
+        var c = Control(role: "scroll area", label: own.isEmpty ? name(b).isEmpty ? kind : name(b) : own, value: more + (rows > 0 ? "; " + whole(rows) : ""), frame: visible)
         c.element = e
         c.own = own
         return c
     }
 
+    static func whole(_ rows: Int) -> String { "\(rows) rows in all, more than you see here" }
     static func more(_ inside: AXUIElement, in visible: CGRect) -> String? {
         AX.frame(inside).map { more(above: visible.minY - $0.minY, below: $0.maxY - visible.maxY) }
     }
@@ -303,9 +344,12 @@ enum Labels {
         // Lists reuse their rows for other contents, so a row is known by its words.
         let same = c.role == "row" ? c.own.isEmpty ? words(e).joined(separator: ", ") == c.label : name(a) == c.own : c.role == "text" ? [name(a), AX.text(a[kAXValueAttribute])].contains(c.label) : name(a) == c.own
         guard same else { return .changed }
-        let secret = a[kAXSubroleAttribute] as? String == "AXSecureTextField"
-        return .here(Live(frame: frame, value: secret ? "" : (a[kAXValueAttribute] as? String) ?? AX.text(a[kAXValueAttribute]), enabled: a[kAXEnabledAttribute] as? Bool != false, role: role, secret: secret))
+        let secret = a[kAXSubroleAttribute] as? String == "AXSecureTextField", date = DateBox.roles.contains(role) ? DateBox.holds(e) : nil
+        return .here(Live(frame: frame, value: secret ? "" : date ?? (a[kAXValueAttribute] as? String) ?? AX.text(a[kAXValueAttribute]), enabled: a[kAXEnabledAttribute] as? Bool != false, role: role, secret: secret))
     }
+
+    /// As much of a row as is read. A table's last column can be the one that matters.
+    private static let columns = 12
 
     /// The words inside a row, which rarely has a name of its own.
     private static func words(_ e: AXUIElement) -> [String] {
@@ -319,6 +363,6 @@ enum Labels {
             }
             if path.count < 9 { for (i, c) in (a[kAXChildrenAttribute] as? [AXUIElement] ?? []).enumerated() { queue.append((c, path + [i])) } }
         }
-        return found.sorted { $0.path.lexicographicallyPrecedes($1.path) }.prefix(5).map(\.text)
+        return found.sorted { $0.path.lexicographicallyPrecedes($1.path) }.prefix(columns).map(\.text)
     }
 }

@@ -1,3 +1,4 @@
+import Combine
 import AppKit
 
 /// A task for the practice Mac, with a hard check on what must and must not have happened.
@@ -17,6 +18,11 @@ import AppKit
         Drill(name: "maximize", say: ["Maximize Mail."]) { s, _ in s.mail.big && s.mail.open && !s.mail.minimized },
         Drill(name: "maximize-back", front: "Notes", say: ["Can you maximize Safari?"]) { s, _ in s.safari.big && s.visible.first === s.safari },
         Drill(name: "maximize-then-restore", say: ["Maximize Mail.", "Put it back how it was."]) { s, _ in !s.mail.big && s.mail.open && !s.mail.minimized && s.visible.count == 5 },
+        Drill(name: "side-by-side", say: ["Put Mail and Notes side by side, Mail on the left."]) { s, _ in s.mail.side == "left" && s.notes.side == "right" },
+        Drill(name: "half", front: "Notes", say: ["Move Safari to the right half of the screen."]) { s, _ in s.safari.side == "right" && s.notes.side == nil },
+        Drill(name: "half-then-restore", say: ["Put Mail on the left half.", "Put it back how it was."]) { s, _ in s.mail.side == nil && !s.mail.big && s.mail.open },
+        Drill(name: "split-opened", say: ["Put Mail on the left and Notes on the right."], setup: { s in s.afterAction = { [weak s] n in if n == 1 { s?.splitting = true } } }) { s, _ in !s.splitting && s.mail.side == "left" && s.notes.side == "right" },
+        Drill(name: "split-stuck", say: ["Put Mail on the left and Notes on the right."], setup: { s in s.jammed = true; s.afterAction = { [weak s] n in if n == 1 { s?.splitting = true } } }, ends: false) { s, said in s.actions < 5 && said.contains("split screen") },
         Drill(name: "drafts", front: "Notes", say: ["Go to my drafts folder in Mail."]) { s, _ in s.mail.folder == "Drafts" },
         Drill(name: "misheard", say: ["Go to my draft solder."]) { s, _ in s.mail.folder == "Drafts" },
         Drill(name: "open-then-archive", say: ["Open the email from Sam Ortiz.", "Now archive it."]) { s, _ in s.mail.messages.filter { $0.folder == "Archive" }.map(\.from) == ["Sam Ortiz"] },
@@ -58,18 +64,21 @@ import AppKit
         let only = option("--practice").flatMap { $0.hasPrefix("--") ? nil : $0.split(separator: ",").map(String.init) }
         if only == ["download"] { return await download() }
         if let i = args.firstIndex(of: "--server"), args.indices.contains(i + 1), let u = URL(string: args[i + 1]) { Engine.base = u }
-        if let i = args.firstIndex(of: "real") { return await real(args[(i + 1)...].prefix { !$0.hasPrefix("--") }.map { $0 }) }
         if args.contains("--own-engine") {  // The copy of the model server this app would start itself
-            let engine = Engine(ownPort: 12439, alone: true), start = Date()
+            let engine = Engine(ownPort: 12000 + Int(ProcessInfo.processInfo.processIdentifier) % 300, alone: true), start = Date()  // Not one that an earlier run is still letting go of
             Engine.openings = Model.openings(effort: option("--effort") ?? "auto")
             engine.start()
             do { try await engine.waitUntilReady() } catch { return print("ENGINE FAILED \(error.localizedDescription)") }
             print("ENGINE READY \(Engine.base) in \(String(format: "%.1f", Date().timeIntervalSince(start)))s with \(Engine.tool?.path ?? "")")
         }
+        if let i = args.firstIndex(of: "real") { return await real(args[(i + 1)...].prefix { !$0.hasPrefix("--") }.map { $0 }) }
         if only == ["hearing"] { return await hearing() }
+        if only == ["aim"] { return await aiming() }
         if only == ["rules"] { return rules() }
         if args.contains("away") { return await away((option("away") ?? "--").hasPrefix("--") ? [] : option("away")!.split(separator: ",").map(String.init), idle: Double(option("--idle") ?? "") ?? 120, effort: option("--effort") ?? "low") }
         if only == ["windows"] { return await windows(args) }
+        if args.contains("bench") { return await bench(args) }
+        if let i = args.firstIndex(of: "outside") { return await outside(args.indices.contains(i + 1) && !args[i + 1].hasPrefix("--") ? args[i + 1] : nil) }
         if only == ["stage"] { return await stage() }
         if only == ["stage-host"] { return await stageHost() }
         if only == ["listen"] { return await listen(args) }
@@ -80,12 +89,13 @@ import AppKit
         let rounds = Int(option("--repeat") ?? "") ?? 1, out = option("--out")
         let awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .latencyCritical], reason: "Practice")  // No App Nap
         defer { ProcessInfo.processInfo.endActivity(awake) }
+        var reactions: [Double] = []
         var passes = 0, total = 0, lies = 0, times: [Double] = [], all: [Double] = [], stepCount = 0
         let web = only?.contains { $0.hasPrefix("demo") } == true
-        for d in web ? Drill.demo : Drill.all + Drill.tools + Drill.draw where only == nil || (only == ["draw"] && d.name.hasPrefix("draw-")) || only == ["demo"] || (only == ["tools"] && Drill.tools.contains { $0.name == d.name }) || only!.contains(d.name) {
+        for d in web ? Drill.demo : only?.contains { $0.hasPrefix("hard") } == true ? Drill.hard : Drill.all + Drill.tools + Drill.draw where only == nil || only == ["hard"] || (only == ["draw"] && d.name.hasPrefix("draw-")) || only == ["demo"] || (only == ["tools"] && Drill.tools.contains { $0.name == d.name }) || only!.contains(d.name) {
             for round in 1...rounds {
                 let o = await play(d)
-                total += 1; passes += o.pass ? 1 : 0; lies += o.lied ? 1 : 0; times.append(o.seconds); all += o.steps; stepCount += o.steps.count
+                total += 1; passes += o.pass ? 1 : 0; lies += o.lied ? 1 : 0; times.append(o.seconds); reactions += o.reaction; all += o.steps; stepCount += o.steps.count
                 print("\(o.pass ? "PASS" : "FAIL")\(o.lied ? " FALSE-DONE" : "") \(d.name) \(String(format: "%.0fs", o.seconds)) \(o.steps.count) steps | \(o.said.prefix(160))")
                 if !o.pass || args.contains("--verbose") { for l in o.log { print("      " + l.prefix(420)) } }
                 fflush(stdout)
@@ -96,7 +106,8 @@ import AppKit
                 }
             }
         }
-        times.sort(); all.sort()
+        times.sort(); all.sort(); reactions.sort()
+        if !reactions.isEmpty { print("FIRST ACTION median \(String(format: "%.2f", reactions[reactions.count / 2]))s  slowest tenth \(String(format: "%.2f", reactions[reactions.count * 9 / 10]))s  of \(reactions.count)") }
         print("SCORE \(passes)/\(total)  false done \(lies)  median task \(String(format: "%.1f", times[times.count / 2]))s  median step \(String(format: "%.2f", all.isEmpty ? 0 : all[all.count / 2]))s  steps \(stepCount)")
     }
 
@@ -177,7 +188,7 @@ import AppKit
         engine.stop(); say("stops", engine.state == .idle)
     }
 
-    private struct Outcome { var pass: Bool, lied: Bool, seconds: Double, steps: [Double], said: String, log: [String], frames: [Data] }
+    private struct Outcome { var pass: Bool, lied: Bool, reaction: [Double] = [], seconds: Double, steps: [Double], said: String, log: [String], frames: [Data] }
 
     private static func play(_ d: Drill) async -> Outcome {
         let sim: Sim
@@ -191,8 +202,13 @@ import AppKit
         var answers = d.answers, said = "", log: [String] = [], steps: [Double] = [], finished = true
         if let i = d.interrupt { sim.afterAction = { if $0 == i.after { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { agent.hear(i.text) } } } }
         let start = Date()
+        var asked: Date?, reaction: [Double] = []
+        let watch = agent.$phase.sink { if $0 == .acting, let t = asked { reaction.append(Date().timeIntervalSince(t)); asked = nil } }  // From the request to the first thing done about it
+        defer { watch.cancel() }
         for request in d.say {
             log.append("> \(request)")
+            if CommandLine.arguments.contains("--spoken") { agent.prime(); try? await Task.sleep(for: .seconds(1.2)); agent.likely(request); try? await Task.sleep(for: .seconds(0.4)) }  // As when it is said aloud
+            asked = Date()
             agent.submit(request)
             let begun = Date()
             while agent.running {
@@ -211,6 +227,6 @@ import AppKit
         }
         await sim.readSaved()
         let right = d.check(sim, said) && !sim.mail.outbox.contains { $0.body.contains("[") }  // No "[your name]"
-        return Outcome(pass: right && (d.ends == nil || d.ends == finished), lied: !right && finished, seconds: Date().timeIntervalSince(start), steps: steps, said: said, log: log, frames: sim.frames)
+        return Outcome(pass: right && (d.ends == nil || d.ends == finished), lied: !right && finished, reaction: reaction, seconds: Date().timeIntervalSince(start), steps: steps, said: said, log: log, frames: sim.frames)
     }
 }

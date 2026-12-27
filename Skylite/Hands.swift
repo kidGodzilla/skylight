@@ -66,7 +66,7 @@ enum Hands {
     }
 
     static func click(_ p: CGPoint, count: Int = 1, right: Bool = false) async throws {
-        try await Desk.bringForward(at: p)
+        if !Outside.boxes().contains(where: { $0.frame.contains(p) }) { try await Desk.bringForward(at: p) }  // Bringing up what is under an open menu would close it
         mouse(.mouseMoved, p)
         try await Task.sleep(for: .milliseconds(20))
         for n in 1...count {
@@ -229,18 +229,46 @@ struct RealTouch: Touch {
     private var bare: Set<String> = []
     private var commands: [pid_t: (list: [Command], at: Date)] = [:]
     private(set) var lastRead = 0.0
+    private(set) var pageless = false  // A browser that hasn't handed over its page
 
     init(touch: Touch? = nil) { self.touch = touch ?? RealTouch() }
 
     // MARK: Looking
 
-    /// What the front window holds. A page that hands over its contents late is waited for, once.
-    func controls(of pid: pid_t, in room: CGRect) async -> [Control] {
+    var said = ""                        // What the user wants
+    private var idle: Set<CGWindowID> = [], raised: Set<CGWindowID> = []  // Menus and panels already there before the last step, and those that steps brought up
+    private func popped() -> Bool { Outside.boxes().contains { !idle.contains($0.id) } }
+
+    /// Whatever can be reached now: an open menu first, then the front window, then icons on the desktop or in the menu bar if they are meant.
+    func controls(of pid: pid_t?, in room: CGRect) async -> [Control] {
         self.room = room
+        if pid == nil { pageless = false }
+        var out = pid == nil ? [] : await inside(of: pid!, in: room)
+        let open = Outside.boxes()
+        raised.formUnion(open.map(\.id).filter { !idle.contains($0) }); raised.formIntersection(open.map(\.id))
+        if !out.contains(where: { $0.role == "menu item" }) {
+            var over: [Control] = []
+            for b in open where b.menu || raised.contains(b.id) { over += await Outside.contents(of: b, in: room) }
+            if over.isEmpty, open.contains(where: \.menu) { pageless = true }  // Open, but it can't be read: show the picture
+            out = over + out
+        }
+        guard !said.isEmpty else { return out }
+        async let icons = Outside.icons(), desk = Outside.desktop(in: room)
+        return await out + Outside.wanted(icons + desk, by: said).prefix(60)
+    }
+
+    /// What the front window holds. A page that hands over its contents late is waited for, once.
+    private func inside(of pid: pid_t, in room: CGRect) async -> [Control] {
         await Labels.wake(pid)
         await watch.follow(pid)
         let app = AXUIElementCreateApplication(pid)
-        func look() async -> Labels.Found { await AX.run(pid) { Labels.look(app, in: room) } }
+        let browser = Labels.isBrowser(pid)
+        func look() async -> Labels.Found {
+            var f = await AX.run(pid) { Labels.look(app, in: room) }
+            pageless = browser && !f.page
+            if pageless { f.late = true }  // Its buttons come long before its page
+            return f
+        }
         var found = await look()
         lastRead = found.seconds
         guard found.late else { return found.controls }
@@ -287,6 +315,9 @@ struct RealTouch: Touch {
 
     /// Remembers how things are, just before a step.
     func mark(_ pid: pid_t?) async {
+        let open = Set(Outside.boxes().map(\.id))
+        raised.formUnion(open.subtracting(idle)); raised.formIntersection(open)
+        idle = open
         guard let pid else { (marked, before, known) = (Date(), Shape(), false); return }
         await watch.follow(pid)
         before = await AX.run(pid) { Self.shape(pid) }
@@ -294,7 +325,7 @@ struct RealTouch: Touch {
     }
 
     private func changed(_ pid: pid_t) async -> Bool {
-        if watch.count != heardBefore { return true }
+        if watch.count != heardBefore || popped() { return true }
         let now = await AX.run(pid) { Self.shape(pid) }
         return now.differs(from: before)
     }
@@ -403,6 +434,11 @@ struct RealTouch: Touch {
     /// Makes sure it is still the same thing, finding it again if the app has redrawn it. Throws before anything is pressed.
     private func find(_ c: Control) async throws -> Target {
         let pid = AX.pid(c.element!), room = room
+        if Outside.holds(c) {  // Known by the thing itself: a battery's name changes as it drains
+            let e = c.element!
+            guard let frame = await AX.run(pid, { AX.frame(e) }) else { throw ModelError("“\(c.label.prefix(60))” is no longer there, so nothing was pressed") }
+            return Target(c: c, e: e, pid: pid, live: Labels.Live(frame: frame, value: c.value, enabled: true, role: c.role, secret: false), actions: await AX.run(pid) { c.actions }, web: false)
+        }
         func check(_ c: Control) async -> Labels.Still { await AX.run(pid) { Labels.check(c, c.element!) } }
         func ready(_ c: Control, _ l: Labels.Live) async throws -> Target {
             let target = Target(c: c, e: c.element!, pid: pid, live: l, actions: await AX.run(pid) { c.actions }, web: c.web)
@@ -444,7 +480,8 @@ struct RealTouch: Touch {
         let reply = Reply(), e = t.e
         // Some apps only answer once the menu or dialog this opens is closed again, so don't wait for them if something is already happening.
         let going = Task { let r = await AX.run(t.pid) { AXUIElementSetMessagingTimeout(e, 1.5); return AXUIElementPerformAction(e, action as CFString) }; reply.error = r }
-        while reply.error == nil { if watch.count != heardBefore { try? await Task.sleep(for: .milliseconds(20)); break }; try? await Task.sleep(for: .milliseconds(3)) }
+        var beats = 0
+        while reply.error == nil { beats += 1; if watch.count != heardBefore || (beats % 6 == 0 && popped()) { try? await Task.sleep(for: .milliseconds(20)); break }; try? await Task.sleep(for: .milliseconds(3)) }
         _ = going
         let toggles = ["checkbox", "switch", "option", "tab"].contains(t.c.role), old = t.live.value
         if toggles, await wait(t.pid, 0.2, { AX.text(AX.get(e, kAXValueAttribute)) != old }) {
@@ -482,6 +519,7 @@ struct RealTouch: Touch {
     }
 
     private func click(_ t: Target, count: Int = 1, right: Bool = false) async throws -> Outcome {
+        if t.c.role == Outside.desk, t.c.value == Outside.covered { throw ModelError("\(t.name) is under a window, so nothing was pressed. right_click and double_click reach it, or minimize the window first") }
         try await touch.click(middle(t), count: count, right: right)
         let ok = await reacts(t.pid, within: 0.25)
         return Outcome(proof: ok ? .reacted : .nothing, note: "\(right ? "right-clicked" : count > 1 ? "double-clicked" : "clicked") \(t.name)\(ok ? "" : ", but nothing has reacted yet")", mouse: true)
@@ -588,11 +626,13 @@ struct RealTouch: Touch {
         default: break
         }
         guard t.c.role == "field" else { throw ModelError("\(t.name) can't be filled in") }
+        if DateBox.roles.contains(t.live.role), let o = try await date(t, text) { return o }
         // Web pages write into whatever is focused, whichever field was named, so there the focus has to be certain.
         let ready = t.web ? try await focused(t) : await focus(t)
         guard ready || !t.web else { throw ModelError("\(t.name) would not take the keyboard, so nothing was typed") }
         let want = Self.plain(text), old = Self.plain(t.live.value), lines = text.contains("\n") && t.live.role != "AXTextArea"
         enum Landed { case yes(Outcome), no, silent }
+        var cut: String?  // All it held, when the end of the words went missing
         /// What the field holds once it has stopped changing. Pages take a moment, and for an instant hold nothing.
         func landed(_ mouse: Bool) async -> Landed {
             let began = Date(), limit = t.web ? 0.6 : 0.12
@@ -606,9 +646,10 @@ struct RealTouch: Touch {
                     if secret ? now.count == text.count : now == want { return .yes(Outcome(proof: .confirmed, note: secret ? "\(t.name) now holds \(text.count) hidden characters" : want.isEmpty ? "\(t.name) is now empty" : "\(t.name) now holds “\(want.prefix(200))”", mouse: mouse)) }
                     if now != last { (last, since) = (now, Date()) }
                     // It tidies what it is given, like a phone number.
-                    if !secret, now != old, !now.isEmpty, Date().timeIntervalSince(since) > (mouse ? 0.5 : 0.15) { return .yes(Outcome(proof: .confirmed, note: "\(t.name) now holds “\(now.prefix(200))”, which is not exactly what was typed", mouse: mouse)) }
+                    cut = !secret && now != old && !now.isEmpty && want.hasPrefix(now) ? now : nil
+                    if !secret, cut == nil, now != old, !now.isEmpty, Date().timeIntervalSince(since) > (mouse ? 0.5 : 0.15) { return .yes(Outcome(proof: .confirmed, note: "\(t.name) now holds “\(now.prefix(200))”, which is not exactly what was typed", mouse: mouse)) }
                 }
-                if Date().timeIntervalSince(began) > limit, last == nil || Date().timeIntervalSince(since) > 0.1 { return last == nil ? .silent : .no }
+                if Date().timeIntervalSince(began) > limit, last == nil || Date().timeIntervalSince(since) > (mouse && cut != nil ? 0.5 : 0.1) { return last == nil ? .silent : .no }
                 if Task.isCancelled { return .silent }
                 try? await Task.sleep(for: .milliseconds(6))
             }
@@ -638,11 +679,49 @@ struct RealTouch: Touch {
             switch await landed(true) { case .yes(let o): if slowly || !o.note.contains("not exactly") { return o }; case .silent: return unsure; case .no: break }
         }
         if want == old { return Outcome(proof: .confirmed, note: "\(t.name) holds “\(want.prefix(200))”", mouse: true) }
+        if let cut { throw ModelError("\(t.name) only took “\(cut.prefix(200))”, so the end is missing") }
         return Outcome(proof: .nothing, note: "\(t.name) still holds “\(old.prefix(200))”", mouse: true)
+    }
+
+    /// Fills in a date or time box, part by part. Nil when it has no parts and won't take a date either.
+    private func date(_ t: Target, _ text: String) async throws -> Outcome? {
+        let e = t.e, want = DateBox.read(text), empty = text.trimmingCharacters(in: .whitespaces).isEmpty
+        guard !DateBox.ambiguous(text) else { throw ModelError("“\(text)” could be two dates, so nothing was typed. Write it year first, like 2027-03-09") }
+        let parts = await AX.run(t.pid) { DateBox.parts(e) }
+        func holds() async -> String { await AX.run(t.pid) { DateBox.holds(e) ?? AX.text(AX.get(e, kAXValueAttribute)) } }
+        guard !parts.isEmpty else {  // An app's own date picker takes a whole date
+            var c = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: await AX.run(t.pid) { AX.get(e, kAXValueAttribute) as? Date } ?? Date())
+            for (u, k) in [(DateBox.Unit.year, \DateComponents.year), (.month, \.month), (.day, \.day), (.hour, \.hour), (.minute, \.minute)] { if let n = want[u] { c[keyPath: k] = n } }
+            guard !want.isEmpty, let d = Calendar.current.date(from: c), await AX.run(t.pid, { AX.settable(e, kAXValueAttribute) && AX.set(e, kAXValueAttribute, d as CFDate) == .success }) else { return nil }
+            let ok = await wait(t.pid, 0.3) { (AX.get(e, kAXValueAttribute) as? Date).map { abs($0.timeIntervalSince(d)) < 60 } ?? false }
+            return Outcome(proof: ok ? .confirmed : .nothing, note: "\(t.name) now holds “\(await holds())”")
+        }
+        let units = Set(parts.map(\.unit)).subtracting([.half])
+        guard empty || units.isSubset(of: want.keys) else { throw ModelError("\(t.name) takes \(units.contains(.hour) ? units.contains(.day) ? "a date and time, like 2027-03-09 14:30" : "a time, like 14:30" : units.contains(.day) ? "a date, like 2027-03-09" : "a month, like 2027-03"), so nothing was typed") }
+        for p in parts {
+            try await forward(t)
+            let x = p.element
+            func on() -> Bool { AX.flag(x, kAXFocusedAttribute) == true }
+            await AX.run(t.pid) { _ = AX.set(x, kAXFocusedAttribute, kCFBooleanTrue) }
+            if !(await wait(t.pid, 0.3, on)) {
+                guard let f = await AX.run(t.pid, { AX.frame(x) }), f.width > 0 else { throw ModelError("\(t.name) would not take the keyboard, so nothing was typed") }
+                try await touch.click(CGPoint(x: f.midX, y: f.midY), count: 1, right: false)
+                guard await wait(t.pid, 0.75, on) else { throw ModelError("the \(p.unit.rawValue) of \(t.name) would not take the keyboard") }
+            }
+            if empty { try touch.key("delete"); continue }
+            let h = want[.hour] ?? 0, twelve = parts.contains { $0.unit == .half }
+            let n = p.unit == .half ? (h >= 12 ? 1 : 0) : p.unit == .hour && twelve ? (h % 12 == 0 ? 12 : h % 12) : want[p.unit] ?? 0
+            try await touch.type(p.unit == .half ? (n == 1 ? "p" : "a") : String(format: p.unit == .year ? "%04d" : "%02d", n), slowly: false)
+            if !(await wait(t.pid, 0.4) { p.value == n }), p.unit == .half { try touch.key("up"); _ = await wait(t.pid, 0.3) { p.value == n } }  // Pages can take a letter typed soon after another for one word
+        }
+        let now = await holds(), got = DateBox.read(now)
+        let ok = empty ? now.isEmpty : units.allSatisfy { got[$0] == want[$0] }
+        return Outcome(proof: ok ? .confirmed : .unknown, note: "\(t.name) \(now.isEmpty ? "is now empty" : "now holds “\(now)”")\(ok ? "" : ", which is not what was asked for")", mouse: true)
     }
 
     /// Adds to what is there.
     private func type(_ t: Target, _ text: String) async throws -> Outcome {
+        if DateBox.roles.contains(t.live.role), let o = try await date(t, text) { return o }
         let e = t.e, had = await AX.run(t.pid) { AX.flag(e, kAXFocusedAttribute) == true }, plain = t.live.role == "AXTextField"
         if !had, t.web, plain, t.c.role == "field", !t.live.secret, !text.contains("\n") { return try await fill(t, t.live.value + text) }  // Pages put the caret where they like
         if !had, t.c.role == "field" {  // Coming into a field selects all of it, and typing would then replace it
@@ -855,6 +934,8 @@ struct RealTouch: Touch {
     }
 
     func choose(_ path: String, in pid: pid_t) async throws -> Outcome {
+        let split = "that starts split screen, which waits for a second window and can get stuck. Use window with text left or right instead, once for each window"
+        if Desk.splits(path) { throw ModelError(split) }
         var hit = Command.find(path, in: await menus(of: pid))
         let gone = await AX.run(pid) { hit?.element.map { AX.string($0, kAXTitleAttribute).isEmpty } ?? true }
         if gone { hit = Command.find(path, in: await menus(of: pid, fresh: true)) }
@@ -863,6 +944,7 @@ struct RealTouch: Touch {
             let near = (commands[pid]?.list ?? []).filter { !word.isEmpty && $0.path.lowercased().contains(word) }.prefix(6).map(\.path)
             throw ModelError("no menu command “\(path)”\(near.isEmpty ? "" : ". Close: \(near.joined(separator: ", "))")")
         }
+        if Desk.splits(hit.path) { throw ModelError(split) }
         guard await AX.run(pid, { AX.flag(e, kAXEnabledAttribute) != false }) else { throw ModelError("“\(hit.path)” is greyed out right now") }
         await mark(pid)
         try Task.checkCancellation()

@@ -111,6 +111,7 @@ import WebKit
         await reach.mark(shown.isEmpty ? nil : AX.me)
         let touch = StageTouch(stage: self)
         func at() throws -> CGPoint { let p = try Hands.point(a); return CGPoint(x: p.x + Self.away.dx, y: p.y + Self.away.dy) }
+        if let c, c.role == "menu button", a.action == .fill, let w = shown.first, w.web != nil, let o = try await pick(a.text ?? "", c, in: w) { return o }
         if let c, c.element != nil, ![.window, .open_app, .use, .wait].contains(a.action) { return try await reach.act(a, on: Self.move(c, 1)) }
         switch a.action {
         case .click, .double_click: try await touch.click(at(), count: a.action == .click ? 1 : 2, right: false)
@@ -143,6 +144,23 @@ import WebKit
         case .ask, .done, .draw, .menu, .drag: break
         }
         return Outcome(proof: .unknown, note: "", mouse: true)
+    }
+
+    /// A page's list of choices opens as a real menu, which would land on the user's screen. So the page is asked to choose, by the same rules as `Reach.pick`. Nil when it isn't such a list.
+    private func pick(_ text: String, _ c: Control, in w: StageWindow) async throws -> Outcome? {
+        guard let web = w.web else { return nil }
+        let x = c.frame.midX - w.spot.minX, y = c.frame.midY - (w.spot.maxY - web.frame.height)
+        let js = """
+        const e = document.elementFromPoint(x, y)?.closest('select')
+        if (!e) return null
+        const all = [...e.options].map(o => o.text), low = all.map(t => t.toLowerCase()), part = low.filter(t => t.includes(want))
+        const i = low.indexOf(want) >= 0 ? low.indexOf(want) : part.length === 1 ? low.indexOf(part[0]) : -1
+        if (i >= 0 && i !== e.selectedIndex) { e.selectedIndex = i; for (const t of ['input', 'change']) e.dispatchEvent(new Event(t, { bubbles: true })) }
+        return [i >= 0 ? all[i] : '', ...all]
+        """
+        guard let r = try? await web.callAsyncJavaScript(js, arguments: ["x": x, "y": y, "want": text.lowercased().trimmingCharacters(in: .whitespaces)], in: nil, contentWorld: .page) as? [String], let hit = r.first else { return nil }
+        guard !hit.isEmpty else { throw ModelError("“\(c.label)” has no “\(text)”. It offers: \(r.dropFirst().prefix(20).joined(separator: ", "))") }
+        return Outcome(proof: .confirmed, note: "“\(c.label)” is now “\(hit)”")
     }
 
     func settle(max: Double) async -> Bool { await reach.settle(max: max, front: { AX.me }) }
@@ -351,7 +369,7 @@ final class StagePages: NSObject, WKURLSchemeHandler {
     <button onclick="setTimeout(() => n.textContent = 'slow one done', 300)">Slow</button><button>Idle</button>
     <a href="#there" onclick="n.textContent = 'link followed'">Follow me</a><button disabled>Greyed</button>
     <label>Name <input id=name value="Old name"></label><label>Amount <input id=amount type=number></label>
-    <label>Search <input id=search type=search></label><label>Secret <input id=secret type=password></label>
+    <label>Start <input id=start type=date></label><label>Alarm <input id=alarm type=time></label><label>Search <input id=search type=search></label><label>Secret <input id=secret type=password></label>
     <label>Notes <textarea id=notes rows=3>Old notes</textarea></label><div id=rich contenteditable role=textbox aria-label=Rich aria-multiline=true>Old <b>rich</b> text</div>
     <label><input id=agree type=checkbox> Agree</label><span><label><input type=radio name=size> Small</label> <label><input id=large type=radio name=size> Large</label></span>
     <label>Volume <input id=volume type=range min=0 max=10 value=3></label><button id=switch role=switch aria-checked=false aria-label=Wifi onclick="ariaChecked = ariaChecked === 'true' ? 'false' : 'true'">Wifi</button>
@@ -512,7 +530,7 @@ extension Practice {
         let again = await look()
         check("same order every time", again.map(\.line) == c.map(\.line))
         check("fields are named by the words beside them", ["Name", "Search", "Secret", "Fruit"].allSatisfy { n in c.contains { $0.role == "field" && $0.label == n } }, c.filter { $0.role == "field" }.map(\.line).joined(separator: "\n"))
-        check("a list says there is more below", c.contains { $0.role == "scroll area" && $0.value == "more below" }, c.filter { $0.role == "scroll area" }.map(\.line).joined(separator: "\n"))
+        check("a list says there is more below", c.contains { $0.role == "scroll area" && $0.value.hasPrefix("more below") && $0.value.contains("200 rows") }, c.filter { $0.role == "scroll area" }.map(\.line).joined(separator: "\n"))
         check("a named text shows what it holds", c.contains { $0.label == "Display" && $0.value == "4,182" }, c.filter { $0.role == "text" }.map(\.line).joined(separator: "\n"))
         check("a search box is called one", c.filter { $0.role == "field" && $0.label == "Search" }.count == 2, c.filter { $0.role == "field" }.map(\.line).joined(separator: "\n"))
         var o = await act(.click, await one("button", "Count"))
@@ -672,6 +690,13 @@ extension Practice {
             if o.mouse, label != "Secret" { print("NOTE page: \(label) had to be typed") }  // Only ever seen when a process works its own pages
             check("page: fill \(label)", o.proof == .confirmed && Reach.plain(got) == text, "\(got) \(o)")
             check("page: \(label) heard it", await js("heard.filter(h => h === 'input:\(id)').length > 0") == "1", await js("heard.join()"))
+        }
+let blank = [await one("field", "Start")?.value, await one("field", "Alarm")?.value]
+        check("page: an empty date box says so", blank == ["", ""], "\(blank)")
+        for (label, id, text, want, shown) in [("Start", "start", "May 7, 2027", "2027-05-07", "2027-05-07"), ("Start", "start", "2026-11-23", "2026-11-23", "2026-11-23"), ("Alarm", "alarm", "2:30 PM", "14:30", "14:30"), ("Alarm", "alarm", "09:05", "09:05", "09:05")] {
+            o = await act(.fill, await one("field", label), text)
+            let got = await js("document.getElementById('\(id)').value"), says = await one("field", label)?.value ?? "none"
+            check("page: fill \(label) with \(text)", o.proof == .confirmed && got == want && says == shown, "\(got) \(says) \(o)")
         }
         check("page: filling one field leaves the others alone", await js("document.getElementById('name').value + amount.value") == "Zoë O'Brien42.5", await js("document.getElementById('name').value + amount.value"))
         o = await act(.fill, await one("field", "Name"), "")
