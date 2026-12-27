@@ -584,6 +584,14 @@ extension Practice {
         check("jump to some words", o.note.contains("in view") && far != nil, "\(o)")
         o = await act(.scroll, await list(), "item 12")
         check("the whole name, not a part", (await one("row", "Item 12")) != nil, "\(o)")
+        o = await act(.scroll, await list(), "top")
+        if let low = await look().filter({ $0.role == "row" && $0.label.hasPrefix("Item ") }).max(by: { $0.frame.midY < $1.frame.midY }) {
+            o = await act(.scroll, await list(), low.label)
+            let now = await one("row", low.label)
+            check("brings words at the very bottom up, with what is below them", o.proof == .confirmed && now.map { $0.frame.midY < low.frame.midY - 20 } == true, "\(low.label) \(low.frame.midY) -> \(now?.frame.midY ?? -1) \(o)")
+            o = await act(.scroll, await list(), low.label)
+            check("admits when it was already in view", o.proof == .nothing && o.note.contains("already in view"), "\(o)")
+        } else { check("finds the lowest row", false, "no rows") }
         o = await act(.scroll, await list(), "Item 999")
         check("says when the words aren't there", o.note.contains("isn't in there"), "\(o)")
         o = await act(.scroll, await list(), "top")

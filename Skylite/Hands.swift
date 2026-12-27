@@ -226,6 +226,7 @@ struct RealTouch: Touch {
     var room = CGRect.zero
     private var marked = Date.distantPast, before = Shape(), heardBefore = 0, known = false  // As things were just before the last step, and whether it is already known to have worked
     private var ignored = ""        // The control that did nothing last time
+    private var opened: Target?  // The menu button pressed last
     private var bare: Set<String> = []
     private var commands: [pid_t: (list: [Command], at: Date)] = [:]
     private(set) var lastRead = 0.0
@@ -395,7 +396,10 @@ struct RealTouch: Touch {
                 default:
                     if c.role == "menu button", !touch.opensMenus { throw ModelError("menus don't open in practice windows. Use fill with the name of the option") }
                     let verb = t.actions.contains(kAXPressAction) ? kAXPressAction : t.actions.contains(kAXPickAction) ? kAXPickAction : nil
+                    let from = c.role == "menu item" ? await chooser(offering: t) : nil
                     out = if let verb { try await press(t, verb, verb: "pressed") } else { try await click(t) }
+                    if c.role == "menu button" { opened = t }
+                    if let from { out = try await chosen(t, from: from, out) }
                 }
             }
         }
@@ -760,13 +764,50 @@ struct RealTouch: Touch {
     /// Editors turn ' into ’, and tidy spaces.
     nonisolated static func loose(_ s: String) -> String { s.lowercased().filter { $0.isLetter || $0.isNumber } }
 
+    /// The menu button that was pressed to show this item, if it is one that says which of its items is chosen. Menus that do things instead don't count: choosing twice there would do it twice.
+    private func chooser(offering item: Target) async -> Target? {
+        guard let b = opened, b.pid == item.pid else { return nil }
+        opened = nil
+        let ok = await AX.run(b.pid) { () -> Bool in
+            let all = Self.items(of: b.e).map(\.1), now = AX.string(b.e, kAXValueAttribute)
+            return all.contains(now) && all.contains(item.c.label)
+        }
+        return ok ? b : nil
+    }
+
+    /// Safari sometimes closes the menu without taking the choice, so read it back, and choose once more if it was lost.
+    private func chosen(_ item: Target, from b: Target, _ out: Outcome) async throws -> Outcome {
+        let want = item.c.label, name = b.name
+        func took() -> Bool { AX.string(b.e, kAXValueAttribute) == want }
+        if await wait(b.pid, 0.8, took) { return Outcome(proof: .confirmed, note: "\(name) is now “\(want)”", mouse: out.mouse) }
+        try Task.checkCancellation()
+        if let o = try? await pick(b, want), o.proof == .confirmed { return o }
+        let still = await AX.run(b.pid) { AX.string(b.e, kAXValueAttribute) }
+        return Outcome(proof: .nothing, note: "chose “\(want)”, but \(name) still says “\(still)”. Use fill on \(name) with “\(want)”", mouse: out.mouse)
+    }
+
+    private nonisolated static func items(of e: AXUIElement) -> [(AXUIElement, String)] {
+        func menu(_ all: [AXUIElement]) -> [(AXUIElement, String)] {
+            all.first { AX.string($0, kAXRoleAttribute) == "AXMenu" }.map { AX.list($0, kAXChildrenAttribute).map { ($0, AX.string($0, kAXTitleAttribute)) }.filter { !$0.1.isEmpty } } ?? []
+        }
+        let own = menu(AX.list(e, kAXChildrenAttribute) + [AX.element(e, "AXShownMenuUIElement")].compactMap { $0 })
+        if !own.isEmpty { return own }
+        // Safari hangs it from a group above the page instead. It is this one's if it offers what this one says now.
+        let now = AX.string(e, kAXValueAttribute)
+        var at = AX.element(e, kAXParentAttribute)
+        for _ in 0..<25 {
+            guard let x = at, AX.string(x, kAXRoleAttribute) != "AXApplication" else { break }
+            let far = menu(AX.list(x, kAXChildrenAttribute))
+            if far.contains(where: { $0.1 == now }) { return far }
+            at = AX.element(x, kAXParentAttribute)
+        }
+        return []
+    }
+
     /// Chooses from a menu button.
     private func pick(_ t: Target, _ text: String) async throws -> Outcome {
         let e = t.e, want = text.lowercased().trimmingCharacters(in: .whitespaces)
-        func items() -> [(AXUIElement, String)] {
-            (AX.list(e, kAXChildrenAttribute) + [AX.element(e, "AXShownMenuUIElement")].compactMap { $0 }).first { AX.string($0, kAXRoleAttribute) == "AXMenu" }
-                .map { AX.list($0, kAXChildrenAttribute).map { ($0, AX.string($0, kAXTitleAttribute)) }.filter { !$0.1.isEmpty } } ?? []
-        }
+        func items() -> [(AXUIElement, String)] { Self.items(of: e) }
         if t.live.value.lowercased() == want { return Outcome(proof: .confirmed, note: "\(t.name) was already “\(t.live.value)”") }
         var all = await AX.run(t.pid, items)
         if all.isEmpty {
@@ -781,7 +822,7 @@ struct RealTouch: Touch {
         }
         try Task.checkCancellation()
         await AX.run(t.pid) { if AXUIElementPerformAction(hit.0, kAXPressAction as CFString) != .success { AXUIElementPerformAction(hit.0, kAXPickAction as CFString) } }
-        let ok = await wait(t.pid, 0.4) { AX.string(e, kAXValueAttribute) == hit.1 || AX.string(e, kAXTitleAttribute) == hit.1 }
+        let ok = await wait(t.pid, 0.9) { AX.string(e, kAXValueAttribute) == hit.1 || AX.string(e, kAXTitleAttribute) == hit.1 }
         return Outcome(proof: ok ? .confirmed : .unknown, note: ok ? "\(t.name) is now “\(hit.1)”" : "chose “\(hit.1)” from \(t.name)")
     }
 
@@ -797,18 +838,38 @@ struct RealTouch: Touch {
             guard let a = area(), let f = AX.frame(a), let r = AX.frame(h.e) else { return false }
             return r.midY > f.minY && r.midY < f.maxY && r.height > 0
         }
-        func done(_ h: Hit, _ mouse: Bool) -> Outcome { Outcome(proof: .confirmed, note: "“\(h.text.prefix(80))” is now in view", mouse: mouse) }
+        var moved = false, wheeled = false
+        func done(_ h: Hit, _ mouse: Bool) -> Outcome {
+            moved ? Outcome(proof: .confirmed, note: "“\(h.text.prefix(80))” is now in view", mouse: mouse || wheeled)
+                : Outcome(proof: .nothing, note: "“\(h.text.prefix(80))” was already in view, so nothing moved. Scrolling to it again won't help: use what is listed, or scroll down", mouse: false)
+        }
+        /// Where it is in the visible part, 0 at the top and 1 at the bottom, and whether there is more below.
+        func spot(_ h: Hit) -> (at: Double, below: Bool)? {
+            guard let a = area(), let f = AX.frame(a), let r = AX.frame(h.e), f.height > 0 else { return nil }
+            let inside = AX.list(a, kAXChildrenAttribute).first { AX.string($0, kAXRoleAttribute) != "AXScrollBar" }.flatMap(AX.frame)
+            return ((r.midY - f.minY) / f.height, (inside?.maxY ?? 0) > f.maxY + 4)
+        }
         func look() async -> Hit? { await AX.run(pid) { area().flatMap { Labels.find(words, in: $0) }.map { Hit(e: $0.0, text: $0.1) } } }
         func show(_ h: Hit) async -> Bool {
-            if await AX.run(pid, { inView(h) }) { return true }
+            let was = await AX.run(pid) { spot(h) }, seen = await AX.run(pid) { inView(h) }
+            // Words at the very bottom are in view, but what belongs to them, such as the field under its name, is not.
+            if seen, !((was?.at ?? 0) > 0.6 && was?.below == true) { return true }
+            func shifted() -> Bool { abs((spot(h)?.at ?? 0) - (was?.at ?? 0)) > 0.02 }
             let set = await AX.run(pid) { () -> Bool in
                 guard let a = area(), let f = AX.frame(a), let r = AX.frame(h.e), r.height > 0, let inside = AX.list(a, kAXChildrenAttribute).first(where: { AX.string($0, kAXRoleAttribute) != "AXScrollBar" }), let i = AX.frame(inside), i.height > f.height,
                       let bar = AX.element(a, kAXVerticalScrollBarAttribute), AX.settable(bar, kAXValueAttribute) else { return false }
                 return AX.set(bar, kAXValueAttribute, min(1, max(0, (r.midY - i.minY - f.height / 2) / (i.height - f.height))) as CFNumber) == .success
             }
-            if set, await wait(pid, 0.25, { inView(h) }) { return true }
+            if set, await wait(pid, 0.25, { inView(h) && shifted() }) { moved = true; return true }
+            if seen {
+                wheeled = (try? await scroll(c, "down"))?.mouse ?? false
+                moved = await wait(pid, 0.3, shifted)
+                if await AX.run(pid, { inView(h) }) { return true }
+            }
             await AX.run(pid) { _ = AXUIElementPerformAction(h.e, "AXScrollToVisible" as CFString) }
-            return await wait(pid, 0.3) { inView(h) }
+            guard await wait(pid, 0.3, { inView(h) }) else { return false }
+            moved = true
+            return true
         }
         if let h = await look(), await show(h) { return done(h, false) }
         // Some lists only hold what is near, so go through them a page at a time: down to the end, then from the top.
@@ -821,6 +882,7 @@ struct RealTouch: Touch {
                 if let h = await look(), await show(h) { return done(h, mouse) }
                 let o = try await scroll(c, "down")
                 mouse = mouse || o.mouse
+                moved = true
                 if o.proof == .nothing || o.note.hasPrefix("already") { break }
                 if o.mouse { try? await Task.sleep(for: .milliseconds(60)) }
             }

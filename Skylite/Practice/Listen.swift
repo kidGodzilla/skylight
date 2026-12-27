@@ -6,6 +6,17 @@ extension Practice {
     struct Truth: Decodable { var kind: String, want: [String], start: Double, end: Double, gaps: [[Double]], noise: String, reply: String?, speaks: Double?, quits: Double? }
     struct Ear { var name: String, truth: Truth, log: [(at: Double, what: String, text: String)], looks: Double }
 
+    /// What is made of short recordings: `--practice words <folder>`. Tells how the name and “stop listening” are misheard.
+    static func words(_ args: [String]) async {
+        guard let i = args.firstIndex(of: "words"), args.indices.contains(i + 1), let all = try? FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: args[i + 1]), includingPropertiesForKeys: nil) else { return print("--practice words <folder>") }
+        do { try await Parakeet.shared.load() } catch { return print("No speech model: \(error.localizedDescription)") }
+        for u in all.filter({ $0.pathExtension == "wav" }).sorted(by: { $0.path < $1.path }) {
+            guard let f = try? AVAudioFile(forReading: u, commonFormat: .pcmFormatFloat32, interleaved: false), f.processingFormat.sampleRate == 16_000, let b = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: AVAudioFrameCount(f.length)),
+                  (try? f.read(into: b)) != nil, let c = b.floatChannelData, let t = try? await Parakeet.shared.transcribe(Array(UnsafeBufferPointer(start: c[0], count: Int(b.frameLength)))) else { print("UNREADABLE \(u.lastPathComponent)"); continue }
+            print("\(u.deletingPathExtension().lastPathComponent)\t\(Wake.request(in: t) != nil ? "called" : "-")\t\(Wake.sleeps(t) ? "sleeps" : "-")\t\(t)")
+        }
+    }
+
     static func listen(_ args: [String]) async {
         guard let i = args.firstIndex(of: "listen"), args.indices.contains(i + 1) else { return print("--practice listen <folder>") }
         let dir = URL(fileURLWithPath: args[i + 1]), only = args.firstIndex(of: "--only").map { args[$0 + 1] }, wide = args.contains("--wide") ? 4 : 1

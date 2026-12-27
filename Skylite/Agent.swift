@@ -151,6 +151,11 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         if demo || practice { consult = { a, _ in throw ModelError("\(a.name) is never asked in practice") } }
         guard !demo, !practice else { return }
         findAdvisors()
+        Setting.stopListening = { [weak self] in
+            guard let self, listening else { return "The microphone is already off." }
+            asleep = true
+            return "Not listening now, until someone says “Hey Skylight”."
+        }
         ears.onPartial = { [weak self] in
             guard self?.typing == false else { return }
             self?.input = Wake.request(in: $0) ?? $0
@@ -287,6 +292,10 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
             asleep = false
         }
         if heeds(text) { return }
+        if listening, let first = Wake.before(text) {  // “Open Safari, then stop listening”
+            hear(first)
+            return sleep()
+        }
         if let request, justCalled || Wake.opens(text) {
             if request.isEmpty { called = Date(); input = ""; return }
             called = .distantPast

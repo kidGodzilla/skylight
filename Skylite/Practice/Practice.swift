@@ -89,6 +89,7 @@ import AppKit
         if only == ["stage-host"] { return await stageHost() }
         if only == ["listen"] { return await listen(args) }
         if only == ["lines"] { return lines() }
+        if args.contains("words") { return await words(args) }
         if only == ["voice"] { return await voice(args) }
         if only == ["files"] { return await files(args.last ?? "") }
         if only == ["wake"] { return await wake(args.last ?? "") }

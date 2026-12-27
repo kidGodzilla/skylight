@@ -4,7 +4,8 @@ import Carbon.HIToolbox
 /// The few things that are understood without the model: waking, sleeping and turning the mic off.
 enum Wake {
     static let hint = "Asleep. Say “Hey Skylight” to wake me."
-    private static let name = try! NSRegularExpression(pattern: #"\b(?:hey|hay|hi|okay|ok)[\s,.!]+sky[\s-]?(?:light|lite)s?\b[\s,.!?:;–-]*"#, options: .caseInsensitive)
+    /// Also how it is misheard, and the name alone, when a pause sets it apart: “See Skylight, open Safari”. Not “A skylight is a window”.
+    private static let name = try! NSRegularExpression(pattern: #"\b(?:hey|hay|hi|okay|ok)[\s,.!]+sky[\s-]?(?:light|lite)s?\b[\s,.!?:;–-]*|^\W*(?:(?:see|hair|here|hear|say|hate|heh|hello|yo|a)[\s,.!]+)?sky[\s-]?(?:light|lite)(?:\s*[,.!?:;–-][\s,.!?:;–-]*|\s*$)"#, options: .caseInsensitive)
 
     /// What follows “Hey Skylight”. Empty when it was only called, nil when it wasn't.
     static func request(in text: String) -> String? {
@@ -26,7 +27,22 @@ enum Wake {
         for w in [" please", " now", " skylight"] where s.hasSuffix(w) { s.removeLast(w.count) }
         return s
     }
-    static func sleeps(_ text: String) -> Bool { ["stop listening", "stop listening to me", "go to sleep", "go back to sleep"].contains(plain(text)) }
+    private static let rest = "^(?:(?:ok|okay|alright|all right|right|thanks|thank you|cool|great|perfect|no|and|so|well|then|just|please|now|hey|skylight|thats all|thats it|im done|never ?mind|you can|you may|you could|can you|could you|would you|will you|i want you to|i need you to|id like you to) )*"
+        + "(?:stop listening|quit listening|go (?:back )?to sleep)(?: to (?:me|us|this|the room))?(?: (?:now|please|for now|for a (?:bit|while|minute|moment)|then|thanks|thank you|again|skylight|ok|okay))*$"
+    /// Words that ask for nothing: “Okay, that's all. Thanks.”
+    private static let small: Set = ["ok", "okay", "alright", "all", "right", "thanks", "thank", "you", "that's", "it", "for", "now", "good", "great", "cool", "perfect", "nice", "no", "nope", "never", "mind", "i'm", "we're", "done", "nothing", "else", "hey", "skylight", "today"]
+
+    /// “You can stop listening”, however it is put. What was asked for before it, if anything: “Open Safari, then stop listening.” nil when it isn't that.
+    static func before(_ text: String) -> String? {
+        let said = (request(in: text) ?? text) as NSString
+        guard let end = try! NSRegularExpression(pattern: #"[^.?!;]*\w[^.?!;]*[.?!;\s]*$"#).firstMatch(in: said as String, range: NSRange(location: 0, length: said.length))?.range,
+              plain(said.substring(with: end)).range(of: rest, options: .regularExpression) != nil else { return nil }
+        let first = said.substring(to: end.location).trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = first.split { ".?!;".contains($0) }.map(String.init).filter { $0.contains(where: \.isLetter) }
+        guard let last = parts.last, !stops(last), !parts.allSatisfy({ Phrase.words($0).allSatisfy(small.contains) }) else { return "" }  // “Never mind” takes back what came before it
+        return first
+    }
+    static func sleeps(_ text: String) -> Bool { before(text) == "" }
     static func micOff(_ text: String) -> Bool {
         ["microphone", "mic"].contains { m in ["turn off the \(m)", "turn the \(m) off", "turn off your \(m)", "turn your \(m) off", "\(m) off"].contains(plain(text)) }
     }

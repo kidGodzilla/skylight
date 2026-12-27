@@ -408,7 +408,7 @@ struct Model {
         \(jpeg == nil ? "No picture this time, so go by the names above. If they aren't enough, give no steps and no say, and you will be shown the screen." : "That was the screen.")
         \(commands.isEmpty ? "" : "Menu commands that may fit: " + commands.joined(separator: "; ") + "\n")Already read, no longer on screen: \(notes.isEmpty ? "nothing" : "\n" + notes.joined(separator: "\n"))
         Now: \(When.say(now)). Tomorrow is \(When.day(Calendar.current.startOfDay(for: now).addingTimeInterval(36 * 3600)))
-        Task: \(task)
+        \(tools ? Tool.hint(for: task) : "")Task: \(task)
         Steps so far: \(history)
         """, after: scene(earlier: earlier, window: window, windows: windows, minimized: minimized, controls: controls), jpegs: [jpeg].compactMap { $0 }, schema: Plan.schema(tools: tools), fits: { !taken.isEmpty || (try? Plan(json: Data($0.utf8))) != nil }, again: { reader = Plan.Reader(); hasty = true }) { text in
             for a in reader.add(text) where !hasty || Plan.goes(a, after: taken, among: controls) { if let a { taken.append(a) }; each(a) }

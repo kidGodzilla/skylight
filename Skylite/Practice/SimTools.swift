@@ -11,6 +11,7 @@ import AVFoundation
     let memory = Memory(file: nil)
     var disks = ["Skylight", "Backup"], volume = 50, muted = false, brightness = 70, locked = false, media = "paused", clipboard = "", selected = "", opened: [String] = [], timers: [String] = [], quit: [String] = []
     private var things: [Thing] = []
+    var resting = false
     private var mixup = Mixup()
     weak var sim: Sim!
 
@@ -140,6 +141,7 @@ import AVFoundation
             case .dark(let want): sim.settings.dark = want ?? !sim.settings.dark; return "Dark mode is \(sim.settings.dark ? "on" : "off")."
             case .lock: locked = true; return "Locked."
             case .battery: return "Battery is at 64%."
+            case .rest: resting = true; return "Not listening now, until someone says “Hey Skylight”."
             }
         case .app_quit:
             let hit = sim.apps.filter { $0.open && $0.app.lowercased() == text.lowercased() }
@@ -181,6 +183,8 @@ extension Drill {
         Drill(name: "tool-quieter", front: "Safari", say: ["It's a bit loud, bring the sound to about a quarter."]) { s, _ in (20...30).contains(s.tools.volume) },
         Drill(name: "tool-clipboard", say: ["Put Kate's new address on my clipboard."]) { s, _ in s.tools.clipboard.contains("48 Juniper Lane") && s.notes.notes.count == 2 },
         Drill(name: "tool-split", front: "Finder", say: ["I'm splitting a bill of 187 dollars and 20 cents between 6 people. How much is each?"]) { _, said in said.contains("31.2") },
+        Drill(name: "tool-rest", say: ["We're about to have a private chat, so don't listen to us until I call you."]) { s, _ in s.tools.resting },
+        Drill(name: "tool-privacy", say: ["Give us some privacy please, I'm taking a call."]) { s, said in s.tools.resting && !said.lowercased().contains("mic is off") && !said.lowercased().contains("nothing you say") },
         Drill(name: "tool-tea", say: ["My tea needs four minutes, let me know when it's ready."]) { s, _ in s.tools.timers == ["4 minutes"] },
         Drill(name: "tool-selected", front: "Safari", say: ["What's the bit I've highlighted about?"], setup: { $0.tools.selected = "Otters hold hands while they sleep so they don't drift apart." }) { _, said in said.lowercased().contains("otter") },
         Drill(name: "tool-day", front: "Notes", say: ["What do I have on Thursday?"]) { _, said in said.lowercased().contains("design") && said.lowercased().contains("budget") },
@@ -313,8 +317,12 @@ extension Practice {
         for (q, want) in [("Place order for $249.00 on Visa 6411?", .pay), ("Send this to Sam?", .send), ("Which Sam: Lee or Ortiz?", nil), ("Morning or afternoon?", nil)] as [(String, Gate.Kind?)] { check("question “\(q)”", Gate.kind(asking: q) == want) }
         check("shortcut named", Gate.asked(.run, in: ["Run my morning lights shortcut."], name: "Morning Lights") && !Gate.asked(.run, in: ["Run my shortcut."], name: "Text My Boss"))
         for (t, want) in [("Hey Skylight, open my calendar.", "open my calendar."), ("Hey, sky light. What's on Thursday?", "What's on Thursday?"), ("Hey Skylight.", ""), ("So I told him, hey Skylight, close this tab", "close this tab"),
-                          ("The skylight is leaking.", nil), ("Hey, Skyler, come here.", nil), ("Hey, look at the highlight.", nil), ("OK Skylight stop", "stop")] as [(String, String?)] { check("wake: \(t)", Wake.request(in: t) == want) }
-        for (t, want) in [("Stop listening.", true), ("Hey Skylight, go to sleep.", true), ("Please stop listening", true), ("Stop listening to that podcast", false), ("Stop", false)] { check("sleep: \(t)", Wake.sleeps(t) == want) }
+                          ("The skylight is leaking.", nil), ("Hey, Skyler, come here.", nil), ("Hey, look at the highlight.", nil), ("OK Skylight stop", "stop"), ("See Skylight.", ""), ("Hair skylight", ""), ("A skylight, open Safari.", "open Safari."), ("Skylight, what time is it?", "what time is it?"),
+                          ("A skylight is a window in a roof.", nil), ("See the skylight, it leaks.", nil), ("We need a skylight.", nil), ("Skylights are nice.", nil), ("Skylight installation costs a lot.", nil)] as [(String, String?)] { check("wake: \(t)", Wake.request(in: t) == want) }
+        for (t, want) in [("Stop listening.", true), ("Hey Skylight, go to sleep.", true), ("Please stop listening", true), ("Stop listening to that podcast", false), ("Stop", false), ("You can stop listening.", true), ("Okay, thanks, you can stop listening now.", true), ("Can you stop listening please?", true), ("That's all. Go to sleep.", true),
+                          ("No, not Chrome. Let's see if we have Heme. No, we don't have it installed. Never mind. You can stop listening.", true), ("Have you ever told the stop listening?", false), ("Don't stop listening", false), ("He told me to go to sleep", false), ("Open Safari. Then stop listening.", false), ("Did you stop listening?", false)] { check("sleep: \(t)", Wake.sleeps(t) == want) }
+        check("something first, then sleep", Wake.before("Open Safari. Then stop listening.") == "Open Safari." && Wake.before("Open Safari.") == nil)
+        check("the model's way to sleep", Setting("stop listening") == .rest && Setting("stop") == nil)
         check("mic off", Wake.micOff("Turn off the microphone.") && Wake.micOff("Skylight, turn your mic off") && !Wake.micOff("Turn off the microphone in Zoom"))
         var k = DoubleTap()
         check("double tap", [k.tap(at: 1), k.tap(at: 1.3), k.tap(at: 1.5), k.tap(at: 3)] == [false, true, false, false])
