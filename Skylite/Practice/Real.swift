@@ -8,6 +8,7 @@ import AppKit
     var now: Date { mac.now }
     var demo: Bool { mac.demo }
     var pageless: Bool { mac.pageless }
+    var frontFrame: CGRect? { mac.frontFrame }
     func seek(_ said: String) { mac.seek(said) }
     func prepare() async throws { try await mac.prepare() }
     func prompt() -> String? { mac.prompt() }

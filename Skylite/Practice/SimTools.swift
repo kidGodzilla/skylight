@@ -222,6 +222,17 @@ extension Practice {
             check("time \(text)", r[.hour] == h && r[.minute] == m)
         }
         check("two dates in one", DateBox.ambiguous("03/02/2027") && !DateBox.ambiguous("23/02/2027") && !DateBox.ambiguous("2027-02-03") && !DateBox.ambiguous("3 February 2027") && !DateBox.ambiguous("05/05/2027"))
+        check("key names", [("arrow_left", "left"), ("ArrowUp", "up"), ("Down Arrow", "down"), ("page_down", "pagedown"), ("spacebar", "space"), ("cmd+shift+z", "cmd+shift+z"), ("cmd+-", "cmd+-"), ("ctrl+arrow_right", "ctrl+right")].allSatisfy { Hands.plain($0.0) == $0.1 })
+        check("what goes on", ["play 2048", "Play a long game of 2048", "no it keeps going", "press Next until it says harbor"].allSatisfy(Agent.goesOn))
+        check("what doesn't", ["play some music", "Play the next song", "Open Safari", "display settings", "reply to Sam"].allSatisfy { !Agent.goesOn($0) })
+        do {  // “STOCK” is a counter at the top, and the pile it means is further down
+            let s = Screen.frame, at = { (x: Double, y: Double, r: String) in Control(role: r, label: "STOCK", frame: CGRect(x: s.minX + x * s.width - 20, y: s.minY + y * s.height - 8, width: 40, height: 16)) }
+            func click(_ x: Int?, _ y: Int?) -> Action { Action(left: "", action: .click, target: "", id: 1, risky: false, x: x, y: y) }
+            check("the place beats a label elsewhere", click(318, 352).settled(among: [at(0.297, 0.196, "text")]).id == nil && click(318, 352).settled(among: [at(0.297, 0.196, "text")]).target == "STOCK")
+            check("a label that was meant", click(298, 197).settled(among: [at(0.297, 0.196, "text")]).id == 1 && click(nil, nil).settled(among: [at(0.297, 0.196, "text")]).id == 1)
+            check("a label is no thing in a picture", click(nil, nil).settled(among: [at(0.297, 0.196, "text")], drawn: true).id == nil && click(nil, nil).settled(among: [at(0.297, 0.196, "button")], drawn: true).id == 1)
+            check("a button keeps its number", click(318, 352).settled(among: [at(0.297, 0.196, "button")]).id == 1)
+        }
         check("no date in words", DateBox.read("as soon as possible").isEmpty)
         func pages(_ views: [(String, scrolled: Bool)]) -> String {
             var p = Pages()

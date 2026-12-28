@@ -126,10 +126,13 @@ struct Loops {
     func seek(_ said: String)
     /// A browser is in front and what is on its page can't be named yet.
     var pageless: Bool { get }
+    /// Where the front window is.
+    var frontFrame: CGRect? { get }
 }
 extension World {
     var pageless: Bool { false }
     func seek(_ said: String) {}
+    var frontFrame: CGRect? { nil }
 }
 
 extension World {
@@ -183,6 +186,7 @@ extension World {
     func names(at p: CGPoint?) -> [String] { Windows.names(at: p) }
     func minimized() async -> [String] { await Desk.items().filter(\.minimized).map(\.name) }
     var pageless: Bool { reach.pageless }
+    var frontFrame: CGRect? { Windows.frontFrame() }
     func seek(_ said: String) { reach.said = said }
     func controls() async -> [Control] {
         Screen.follow()

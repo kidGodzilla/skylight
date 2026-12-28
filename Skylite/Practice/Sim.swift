@@ -88,6 +88,7 @@ struct El {
 
     /// What accessibility would list: the front window only, and only what can be seen.
     func prompt() -> String? { nil }
+    var frontFrame: CGRect? { visible.first?.frame }
     func controls() async -> [Control] {
         guard let w = visible.first else { return [] }
         // Like the real Mac: a page that was covered hands over only its title at first.

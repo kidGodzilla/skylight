@@ -24,6 +24,14 @@ struct Shot {
         return (jpeg, area)
     }
 
+    /// One part of the screen, as sharp as it was taken. The area is 0 to 1000 each way.
+    func part(_ area: CGRect) -> Data? {
+        guard let full else { return nil }
+        let k = (Double(full.width) / 1000, Double(full.height) / 1000)
+        guard let part = full.cropping(to: CGRect(x: area.minX * k.0, y: area.minY * k.1, width: area.width * k.0, height: area.height * k.1).integral) else { return nil }
+        return try? Self.encode(part.width > 1600 ? Self.scaled(part, to: 1600) ?? part : part)
+    }
+
     private static func scaled(_ i: CGImage, to width: Int) -> CGImage? {
         let h = Int((Double(width) * Double(i.height) / Double(i.width)).rounded())
         guard let g = CGContext(data: nil, width: width, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
@@ -51,11 +59,34 @@ struct Shot {
         return thumb
     }
 
+    /// How much of a window shows something that nothing in the list of controls accounts for: a game's cards, a map, a photo. 0 to 1.
+    func unnamed(in window: CGRect, besides controls: [Control], on screen: CGRect) -> Double {
+        guard thumb.count == Self.across * Self.down, window.width > 0, screen.width > 0 else { return 0 }
+        let side = 8, k = screen.width / Double(Self.across), v = screen.height / Double(Self.down)
+        // What spans much of the window, such as the page itself, says nothing about what is in it
+        let known = controls.map(\.frame).filter { $0.width * $0.height < window.width * window.height * 0.3 }.map { $0.insetBy(dx: -8, dy: -8) }
+        var all = 0, strange = 0
+        for row in 0..<(Self.down / side) {
+            for column in 0..<(Self.across / side) {
+                let p = CGPoint(x: screen.minX + Double(column * side + side / 2) * k, y: screen.minY + Double(row * side + side / 2) * v)
+                guard window.contains(p) else { continue }
+                all += 1
+                guard !known.contains(where: { $0.contains(p) }) else { continue }
+                var low = UInt8.max, high = UInt8.min
+                for y in row * side..<(row + 1) * side { for x in column * side..<(column + 1) * side { let g = thumb[y * Self.across + x]; low = min(low, g); high = max(high, g) } }
+                if high - low > 40 { strange += 1 }
+            }
+        }
+        return all == 0 ? 0 : Double(strange) / Double(all)
+    }
+
     /// Whether anything as large as a short word is different. A blinking cursor is too narrow to count, and the menu bar's clock is left out.
-    func differs(from other: Shot) -> Bool {
+    /// The area, if given, is 0 to 1000 each way.
+    func differs(from other: Shot, in area: CGRect? = nil) -> Bool {
         guard thumb.count == other.thumb.count else { return true }
         var cells = 0, columns = Set<Int>()
         for i in (Self.across * 12)..<max(thumb.count, Self.across * 12) where i < thumb.count && abs(Int(thumb[i]) - Int(other.thumb[i])) > 24 {
+            if let area, !area.contains(CGPoint(x: Double(i % Self.across) / Double(Self.across) * 1000, y: Double(i / Self.across) / Double(Self.down) * 1000)) { continue }
             cells += 1
             columns.insert(i % Self.across)
             if cells >= 6, columns.count >= 4 { return true }

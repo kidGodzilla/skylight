@@ -163,6 +163,7 @@ import WebKit
         return Outcome(proof: .confirmed, note: "“\(c.label)” is now “\(hit)”")
     }
 
+    var frontFrame: CGRect? { shown.first?.spot }
     func settle(max: Double) async -> Bool { await reach.settle(max: max, front: { AX.me }) }
     func menus() async -> [Command] { await reach.menus(of: AX.me) }
     func choose(_ path: String) async throws -> Outcome { try await reach.choose(path, in: AX.me) }
@@ -174,7 +175,7 @@ import WebKit
 
     /// The practice screen, as a camera would see it.
     func capture(width: Int) async throws -> Shot {
-        let size = Screen.frame.size, h = Int(Double(width) * size.height / size.width), k = Double(width) / size.width
+        let size = Screen.frame.size, sharp = max(width, 2560), h = Int(Double(sharp) * size.height / size.width), k = Double(sharp) / size.width  // As sharp as the real one
         var pictures: [(NSImage, CGRect)] = []
         for w in shown.reversed() {
             for (x, r) in [(w, w.spot)] + (w.attachedSheet.map { s in [(s, CGRect(x: w.spot.midX - s.frame.width / 2, y: w.spot.minY + 28, width: s.frame.width, height: s.frame.height))] } ?? []) {
@@ -186,7 +187,7 @@ import WebKit
             }
             if let web = w.web, let i = try? await web.takeSnapshot(configuration: nil) { pictures.append((i, CGRect(x: w.spot.minX, y: w.spot.maxY - web.frame.height, width: web.frame.width, height: web.frame.height))) }
         }
-        let g = CGContext(data: nil, width: width, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        let g = CGContext(data: nil, width: sharp, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
         g.translateBy(x: 0, y: CGFloat(h))
         g.scaleBy(x: k, y: -k)
         NSGraphicsContext.saveGraphicsState()
@@ -196,9 +197,9 @@ import WebKit
         for (i, r) in pictures { i.draw(in: r, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil) }
         NSGraphicsContext.restoreGraphicsState()
         let image = g.makeImage()!
-        let jpeg = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.75])!
-        frames.append(jpeg)
-        return Shot(jpeg: jpeg, thumb: Shot.thumb(of: image))
+        let shot = try Shot(of: image, width: width)
+        frames.append(shot.jpeg)
+        return shot
     }
 
     /// Copy and paste between practice windows, without the user's clipboard.

@@ -121,6 +121,16 @@ enum Hands {
         return (1...n).map { i in let t = Double(i) / Double(n), k = t * t * (3 - 2 * t); return CGPoint(x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k) }
     }
 
+    /// “arrow_left”, “Left Arrow” and “page_down” by the names used here.
+    static func plain(_ combo: String) -> String {
+        combo.split(separator: "+").map { part in
+            let p = part.trimmingCharacters(in: .whitespaces).lowercased()
+            guard codes[p] == nil else { return p }
+            let bare = p.replacingOccurrences(of: "arrow", with: "").replacingOccurrences(of: "bar", with: "").filter(\.isLetter)
+            return codes[bare] != nil ? bare : p
+        }.joined(separator: "+")
+    }
+
     static func key(_ combo: String) throws {
         var flags: CGEventFlags = []
         var code: CGKeyCode?

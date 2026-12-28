@@ -25,16 +25,27 @@ struct Action: Codable, Equatable {
         let s = Screen.frame, p = CGPoint(x: s.minX + Double(x) / 1000 * s.width, y: s.minY + Double(y) / 1000 * s.height)
         return controls.filter { $0.role != "text" && $0.frame.contains(p) }.min { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }
     }
-    /// Same step, give or take a few pixels and wording.
+    /// Given both a number and a place that disagree, and the number is only some words: “STOCK” over a counter, when it means the pile of cards. The place is what it saw.
+    func settled(among controls: [Control], drawn: Bool = false) -> Action {
+        guard let id, [.click, .double_click, .right_click, .drag].contains(action), controls.indices.contains(id - 1), controls[id - 1].role == "text" else { return self }
+        let c = controls[id - 1], s = Screen.frame, p = x.flatMap { x in y.map { CGPoint(x: s.minX + Double(x) / 1000 * s.width, y: s.minY + Double($0) / 1000 * s.height) } }
+        guard drawn || (p != nil && x! + y! > 0 && !c.frame.insetBy(dx: -24, dy: -24).contains(p!)) else { return self }
+        var a = self
+        a.id = nil
+        if a.target.isEmpty { a.target = c.label }
+        return a
+    }
     /// The words a scroll should bring into view, if it isn't just up or down.
     var scrollsTo: String? {
         guard action == .scroll, let t = text?.trimmingCharacters(in: .whitespaces), !["", "up", "down", "top", "bottom"].contains(t.lowercased()) else { return nil }
         return t
     }
+    /// Same step, give or take a few pixels and wording.
     func resembles(_ o: Action) -> Bool {
         guard action == o.action, text == o.text else { return false }
         if action == .window { return target == o.target }
         if action == .draw { return marks == o.marks }
+        if action == .drag, to != o.to { return false }
         if action == .use { return tool == o.tool && item == o.item && from == o.from && to == o.to }
         guard let x, let y, let ox = o.x, let oy = o.y else { return true }
         return abs(x - ox) < 15 && abs(y - oy) < 15
@@ -59,7 +70,9 @@ struct Action: Codable, Equatable {
         case .ask: return "Ask"
         case .done: return "Done"
         case .menu: return "Choose \((text ?? "").components(separatedBy: ">").last?.trimmingCharacters(in: .whitespaces) ?? "")"
-        case .drag: return "Drag \(target)"
+        case .drag:
+            let place = /[\s:@(]*\d+\s*,\s*\d+\D*$/, onto = (to ?? "").replacing(place, with: "")
+            return "Drag \(target)\(onto.isEmpty ? "" : " to \(onto)")"
         case .draw: return marks?.isEmpty == false ? "Mark up the screen" : "Clear the marks"
         case .use:
             let t = text ?? "", what = target.isEmpty ? "it" : target
@@ -112,8 +125,9 @@ struct Action: Codable, Equatable {
             return "use \(tool?.rawValue ?? "?") \(parts.joined(separator: " "))"
         }
         var s = action.rawValue
-        if [.click, .double_click, .right_click, .fill, .window].contains(action) { s += " \(target)" }
+        if [.click, .double_click, .right_click, .fill, .window, .drag].contains(action) { s += " \(target)" }
         if let x, let y { s += " \(x),\(y)" }
+        if action == .drag, let to { s += " to \(to)" }
         if let text { s += " “\(text)”" }
         return s
     }
@@ -137,6 +151,15 @@ struct Plan {
 
             private enum Key: String, CodingKey { case action, tool, id, target, x, y, text, item, from, to, risky, marks }
             /// Forgiving: it may put its answer in a step called say, or a tool's name where use belongs.
+            /// Where to drop something is written in many ways: an id, a name, "x,y", both, or those as an object. All become "name x,y", less what is missing.
+            private static func place(_ c: KeyedDecodingContainer<Key>) -> String? {
+                struct Spot: Decodable { var id: Int?, target: String?, x: Int?, y: Int? }
+                if let s = try? c.decodeIfPresent(String.self, forKey: .to) { return s }
+                if let n = try? c.decodeIfPresent(Int.self, forKey: .to) { return "\(n)" }
+                guard let p = try? c.decodeIfPresent(Spot.self, forKey: .to) else { return nil }
+                if let id = p.id { return "\(id)" }
+                return [p.target, p.x.flatMap { x in p.y.map { "\(x),\($0)" } }].compactMap { $0 }.joined(separator: " ")
+            }
             init(from d: Decoder) throws {
                 let c = try d.container(keyedBy: Key.self), name = try c.decode(String.self, forKey: .action), named = Tool(rawValue: name)
                 guard let kind = Action.Kind(rawValue: name) ?? (name == "say" ? .done : named == nil ? nil : .use) else { throw DecodingError.dataCorruptedError(forKey: .action, in: c, debugDescription: name) }
@@ -144,7 +167,7 @@ struct Plan {
                 (id, target) = (try c.decodeIfPresent(Int.self, forKey: .id), try c.decodeIfPresent(String.self, forKey: .target))
                 (x, y) = (try c.decodeIfPresent(Int.self, forKey: .x), try c.decodeIfPresent(Int.self, forKey: .y))
                 (text, item) = (try c.decodeIfPresent(String.self, forKey: .text), try c.decodeIfPresent(Int.self, forKey: .item))
-                (from, to) = (try c.decodeIfPresent(String.self, forKey: .from), try c.decodeIfPresent(String.self, forKey: .to))
+                (from, to) = ((try? c.decodeIfPresent(String.self, forKey: .from)) ?? nil, Self.place(c))
                 (risky, marks) = (try c.decodeIfPresent(String.self, forKey: .risky), try c.decodeIfPresent([Mark].self, forKey: .marks))
             }
         }
@@ -290,7 +313,7 @@ struct Model {
     var url = Engine.base.appendingPathComponent("v1/chat/completions")
     var name = Engine.pack.repo
     var effort = "off"
-    var patient = false  // Lets a thought run on, where a rushed answer does harm
+    var patience = 0  // Lets a thought run on to this many tokens, where a rushed answer does harm
     var facts: [String] = []  // What the user asked to remember
     var now = Date()
     var tools = true  // Off while the demo apps are up: the calendar meant is then the demo's
@@ -310,7 +333,7 @@ struct Model {
     fill: replaces what is in a field with text. A date goes in the way the field's own words ask for, or if they don't say, year first, like 2027-03-09. Best for any field: no click or select-all first. type: adds text at the cursor, or in the field with that id. \
     key: text like "cmd+l" or "return"; "control w" from the user means cmd, except in a terminal. key and type reach only the front window. \
     scroll: id of a list, page or anything in it, and text: the words to find, such as "Item 120", which jumps straight to them however far away, or "up", "down", "top", "bottom". open_app: text is the app name; also brings a running app to the front. \
-    menu: runs a command of the front app; text is its path, like "File > New Note". drag: from id or x,y; to is an id or "x,y". \
+    menu: runs a command of the front app; text is its path, like "File > New Note". drag: moves what is at id, or at x,y with its name in target. to is the id of where to drop it, or the name and place of what to drop it on, as in {"action":"drag","target":"report.pdf","x":310,"y":420,"to":"Archive folder 640,380"}. \
     window: target is a name from the list of windows; text is "minimize", "maximize" (also "make it bigger"), "restore" (undoes minimize or maximize), "left", "right", "top" or "bottom" (puts it in that half of the screen; side by side is one window left and the other right), "close", "front", "fullscreen" (only if they say full screen) or "exit fullscreen". \
     Use it instead of a window's own buttons. Tabs are not windows. \
     wait: something is still loading. ask: only if you can't go on without the user, two things on screen fit the request equally well, or the Task breaks off mid-sentence; text is the question, under 10 words.
@@ -339,16 +362,19 @@ struct Model {
     If the user took over, go on from what the screen shows, without undoing or repeating their work.
     """ }
 
-    static func list(_ controls: [Control]) -> String {
-        controls.isEmpty ? "unknown, use x,y" : "\n" + controls.enumerated().map { "\($0 + 1) \($1.line)" }.joined(separator: "\n")
+    /// `drawn`: the window is mostly a picture, where a label is easily taken for the thing it names, so labels get no number.
+    static func list(_ controls: [Control], drawn: Bool = false) -> String {
+        controls.isEmpty ? "unknown, use x,y" : "\n" + controls.enumerated().map { "\(drawn && $1.role == "text" ? "-" : "\($0 + 1)") \($1.line)" }.joined(separator: "\n")
     }
 
     /// Decides the next steps. A click on something without a name gets a quick second look to aim.
-    func next(task: String, earlier: [Turn] = [], steps: [String], window: String, windows: [String] = [], minimized: [String] = [], controls: [Control] = [], commands: [String] = [], notes: [String] = [], jpeg: Data?, closer: ((Int, Int) -> (jpeg: Data, area: CGRect)?)? = nil, each: @escaping @MainActor (Action) -> Void = { _ in }) async throws -> Reply {
-        func known(_ a: Action) -> Action { var a = a; if let id = a.id, !controls.indices.contains(id - 1) { a.id = nil }; return a }
-        func vague(_ a: Action) -> Bool { a.id == nil && !a.target.isEmpty && (effort != "off" || a.x == nil) && [.click, .double_click, .right_click].contains(a.action) && jpeg != nil }
+    func next(task: String, earlier: [Turn] = [], steps: [String], window: String, windows: [String] = [], minimized: [String] = [], controls: [Control] = [], commands: [String] = [], notes: [String] = [], jpeg: Data?, close: Data? = nil, closer: ((Int, Int) -> (jpeg: Data, area: CGRect)?)? = nil, each: @escaping @MainActor (Action) -> Void = { _ in }) async throws -> Reply {
+        func known(_ a: Action) -> Action { var a = a; if a.action == .key, let k = a.text { a.text = Hands.plain(k) }; if let id = a.id, !controls.indices.contains(id - 1) { a.id = nil }; return a.settled(among: controls, drawn: close != nil) }
+        func vague(_ a: Action) -> Bool { a.id == nil && !a.target.isEmpty && (effort != "off" || a.x == nil) && [.click, .double_click, .right_click, .drag].contains(a.action) && jpeg != nil }
+        let words = close == nil ? [] : controls.filter { $0.role == "text" }  // In a drawn window, a label is not the thing it names
+        let middle = close == nil ? nil : (500, 500)  // The close-up is looked at wherever it guessed
         var given = 0, held = false  // Handed over while the rest was being written, up to the first that needs more
-        var reply = try await decide(task: task, earlier: earlier, steps: steps, window: window, windows: windows, minimized: minimized, controls: controls, commands: commands, notes: notes, jpeg: jpeg) { a in
+        var reply = try await decide(task: task, earlier: earlier, steps: steps, window: window, windows: windows, minimized: minimized, controls: controls, commands: commands, notes: notes, jpeg: jpeg, close: close) { a in
             guard !held, let a = a.map(known), !vague(a) else { held = true; return }
             given += 1
             each(a)
@@ -359,7 +385,11 @@ struct Model {
             let a = reply.plan.steps[i]
             guard vague(a), let jpeg else { await each(a); continue }
             let start = Date()
-            if let p = try await aim(at: a.target, near: a.x.flatMap { x in a.y.map { (x, $0) } }, window: window, jpeg: jpeg, closer: closer) { (reply.plan.steps[i].x, reply.plan.steps[i].y) = p }
+            if a.id == nil, let p = try await aim(at: a.target, near: a.x.flatMap { x in a.y.map { (x, $0) } } ?? middle, window: window, jpeg: jpeg, words: words, closer: closer) { (reply.plan.steps[i].x, reply.plan.steps[i].y) = p }
+            if a.action == .drag, let to = a.to?.trimmingCharacters(in: .whitespaces), Int(to) == nil {
+                let m = to.firstMatch(of: /(\d+)\s*,\s*(\d+)\D*$/), name = (m.map { String(to[..<$0.range.lowerBound]) } ?? to).trimmingCharacters(in: CharacterSet(charactersIn: " :@(")), place = m.flatMap { m in Int(m.1).flatMap { x in Int(m.2).map { (x, $0) } } }
+                if !name.isEmpty, let p = try await aim(at: name, near: place ?? middle, window: window, jpeg: jpeg, words: words, closer: closer) { reply.plan.steps[i].to = "\(name) \(p.0),\(p.1)" }
+            }
             reply.total += Date().timeIntervalSince(start)
             await each(reply.plan.steps[i])
         }
@@ -367,7 +397,7 @@ struct Model {
     }
 
     /// Where exactly to click for something without a name. Given a first guess, it looks closer there.
-    func aim(at target: String, near guess: (Int, Int)?, window: String, jpeg: Data, closer: ((Int, Int) -> (jpeg: Data, area: CGRect)?)? = nil) async throws -> (Int, Int)? {
+    func aim(at target: String, near guess: (Int, Int)?, window: String, jpeg: Data, words: [Control] = [], closer: ((Int, Int) -> (jpeg: Data, area: CGRect)?)? = nil) async throws -> (Int, Int)? {
         var fast = self
         fast.effort = "off"
         let part = guess.flatMap { closer?($0.0, $0.1) }
@@ -376,16 +406,40 @@ struct Model {
         Reply with only the exact click point for: \(target)
         """, jpegs: [part?.jpeg ?? jpeg], system: "You find things on a Mac's screen. x and y run from 0 to 1000 across the picture's width and height.", schema: Self.pointSchema)
         guard let p = try? JSONDecoder().decode([String: Int].self, from: Data(out.utf8)), let x = p["x"], let y = p["y"], (0...1000).contains(x), (0...1000).contains(y), x + y > 0 else { return nil }
-        guard let area = part?.area else { return (x, y) }
-        return (Int((area.minX + Double(x) / 1000 * area.width).rounded()), Int((area.minY + Double(y) / 1000 * area.height).rounded()))
+        let area = part?.area ?? CGRect(x: 0, y: 0, width: 1000, height: 1000)
+        let found = (Int((area.minX + Double(x) / 1000 * area.width).rounded()), Int((area.minY + Double(y) / 1000 * area.height).rounded()))
+        func label(at p: (Int, Int)) -> Control? {
+            let s = Screen.frame, at = CGPoint(x: s.minX + Double(p.0) / 1000 * s.width, y: s.minY + Double(p.1) / 1000 * s.height)
+            return words.first { $0.frame.insetBy(dx: -4, dy: -4).contains(at) }
+        }
+        guard let hit = label(at: found) else { return found }
+        if let guess, guess != (500, 500), label(at: guess) == nil { return guess }  // The middle is where it looks when it had no guess
+        return try await aim(at: "\(target), the thing itself and not the words “\(hit.label.prefix(40))”", near: guess, window: window, jpeg: jpeg, closer: closer) ?? found
     }
 
+    /// The part of the screen that a task is about, 0 to 1000 each way.
+    func focus(on task: String, window: String, jpeg: Data, again: ((CGRect) -> Data?)? = nil) async throws -> CGRect? {
+        var fast = self
+        fast.effort = "off"
+        let (out, _) = try await fast.ask("""
+        Front window now: \(window)
+        Task: \(task)
+        Give the smallest box that holds everything the task needs to be read or acted on, leaving out borders, empty space and buttons.
+        """, jpegs: [jpeg], system: "You find things on a Mac's screen. x and y run from 0 to 1000 across the picture's width and height.", schema: Self.boxSchema)
+        guard let b = try? JSONDecoder().decode([String: Int].self, from: Data(out.utf8)), let l = b["left"], let t = b["top"], let r = b["right"], let e = b["bottom"], l >= 0, t >= 0, r <= 1000, e <= 1000, r - l > 40, e - t > 40 else { return nil }
+        let area = CGRect(x: l, y: t, width: r - l, height: e - t)
+        // Still a large part of it: look again within that
+        guard area.width * area.height > 250_000, let closer = again?(area), let b = try? await focus(on: task, window: window, jpeg: closer) else { return area }
+        return CGRect(x: area.minX + b.minX / 1000 * area.width, y: area.minY + b.minY / 1000 * area.height, width: b.width / 1000 * area.width, height: b.height / 1000 * area.height)
+    }
+    private static let boxSchema = #"{"type":"object","properties":{"left":{"type":"integer"},"top":{"type":"integer"},"right":{"type":"integer"},"bottom":{"type":"integer"}},"required":["left","top","right","bottom"],"additionalProperties":false}"#
+
     /// What is known before a word of the request is: it comes first, so the server can read it while they are still talking.
-    private func scene(earlier: [Turn], window: String, windows: [String], minimized: [String], controls: [Control]) -> String { """
+    private func scene(earlier: [Turn], window: String, windows: [String], minimized: [String], controls: [Control], drawn: Bool = false) -> String { """
         \(facts.isEmpty ? "" : "The user asked you to remember:\n" + facts.map { "- \($0)" }.joined(separator: "\n") + "\n\n")\(earlier.isEmpty ? "" : "Earlier in this session, already finished:\n" + earlier.suffix(8).map(\.summary).joined(separator: "\n") + "\n\n")Front window now: \(window)
         Windows on screen, front to back: \(windows.isEmpty ? window : windows.prefix(12).joined(separator: "; "))
         Minimized windows: \(minimized.isEmpty ? "none" : minimized.prefix(12).joined(separator: "; "))
-        Controls in the front window: \(Self.list(controls))
+        Controls in the front window: \(Self.list(controls, drawn: drawn))
 
         """ }
 
@@ -406,18 +460,18 @@ struct Model {
         return ((old.count > kept.count ? ["(\(old.count - kept.count) earlier steps left out)"] : []) + kept.map { $0.count > 100 ? $0.prefix(100) + "…" : $0 } + steps.suffix(12)).joined(separator: "\n")
     }
 
-    private func decide(task: String, earlier: [Turn], steps: [String], window: String, windows: [String], minimized: [String], controls: [Control], commands: [String], notes: [String], jpeg: Data?, each: @escaping @MainActor (Action?) -> Void) async throws -> Reply {
+    private func decide(task: String, earlier: [Turn], steps: [String], window: String, windows: [String], minimized: [String], controls: [Control], commands: [String], notes: [String], jpeg: Data?, close: Data?, each: @escaping @MainActor (Action?) -> Void) async throws -> Reply {
         let history = steps.isEmpty ? "none" : "\n" + Self.recall(steps)
         let start = Date()
         var reader = Plan.Reader(), taken: [Action] = [], hasty = false  // A second try, made without thinking: one step, then look again
         if Self.trace { print("TRACE sees " + Self.list(controls)); if !notes.isEmpty { print("TRACE read before\n" + notes.joined(separator: "\n")) } }
         let (out, first) = try await ask("""
-        \(jpeg == nil ? "No picture this time, so go by the names above. If they aren't enough, give no steps and no say, and you will be shown the screen." : "That was the screen.")
+        \(jpeg == nil ? "No picture this time, so go by the names above. If they aren't enough, give no steps and no say, and you will be shown the screen." : close != nil ? "The first picture is the whole screen, the second a close-up of part of it, to read from. Much of what they show is not in the list of controls: act on that by target, with x,y as in the first picture.Here you may think a little longer: note in one line what the close-up shows, check which moves that allows, and take the best one. A hint or suggestion on screen only points at something; you still have to do it." : "That was the screen.")
         \(commands.isEmpty ? "" : "Menu commands that may fit: " + commands.joined(separator: "; ") + "\n")Already read, no longer on screen: \(notes.isEmpty ? "nothing" : "\n" + notes.joined(separator: "\n"))
         Now: \(When.say(now)). Tomorrow is \(When.day(Calendar.current.startOfDay(for: now).addingTimeInterval(36 * 3600)))
-        \(tools ? Tool.hint(for: task) : "")Task: \(task)
+        \(tools ? Tool.hint(for: task) : "")Task: \(task)\(Agent.goesOn(task) ? "\nThis one goes on, so it is not complete after a few moves: leave say out and keep going until it is won, lost or stuck, or as long as they asked. Never hand it back for the user to go on with." : "")
         Steps so far: \(history)
-        """, after: scene(earlier: earlier, window: window, windows: windows, minimized: minimized, controls: controls), jpegs: [jpeg].compactMap { $0 }, schema: Plan.schema(tools: tools), fits: { !taken.isEmpty || (try? Plan(json: Data($0.utf8))) != nil }, again: { reader = Plan.Reader(); hasty = true }) { text in
+        """, after: scene(earlier: earlier, window: window, windows: windows, minimized: minimized, controls: controls, drawn: close != nil), jpegs: [jpeg, close].compactMap { $0 }, schema: Plan.schema(tools: tools), fits: { !taken.isEmpty || (try? Plan(json: Data($0.utf8))) != nil }, again: { reader = Plan.Reader(); hasty = true }) { text in
             for a in reader.add(text) where !hasty || Plan.goes(a, after: taken, among: controls) { if let a { taken.append(a) }; each(a) }
         }
         guard var plan = try? Plan(json: Data(out.utf8)) else {
@@ -425,7 +479,7 @@ struct Model {
             if effort != "off" {  // It thought until it ran out of room. A quick answer beats none.
                 var quick = self
                 quick.effort = "off"
-                return try await quick.decide(task: task, earlier: earlier, steps: steps, window: window, windows: windows, minimized: minimized, controls: controls, commands: commands, notes: notes, jpeg: jpeg, each: each)
+                return try await quick.decide(task: task, earlier: earlier, steps: steps, window: window, windows: windows, minimized: minimized, controls: controls, commands: commands, notes: notes, jpeg: jpeg, close: close, each: each)
             }
             throw ModelError("Unreadable reply: \(out.prefix(200))")
         }
@@ -487,9 +541,9 @@ struct Model {
     func check(task: String, earlier: [Turn], steps: [String], claim: String, controls: [Control] = [], start: Data, before: Data, now: Data) async throws -> Verdict {
         let memory = earlier.isEmpty ? "" : "Earlier requests, for context:\n" + earlier.suffix(3).map(\.summary).joined(separator: "\n") + "\n\n"
         var slow = self
-        slow.patient = true
+        slow.patience = 1500
         let (out, _) = try await slow.ask("""
-        \(memory)Task: \(task)
+        \(memory)Task: \(task)\(Agent.goesOn(task) ? "\nThis one goes on: it is done only when it is over or stuck, or after as much as was asked for. Some moves made are not_done." : "")
         Steps taken: \(steps.isEmpty ? "none" : "\n" + Self.recall(steps))
         What the front window contains now: \(Self.list(controls))
         The agent says: \(claim)
@@ -551,6 +605,7 @@ struct Model {
         case listenerSchema: return #"Reply with one JSON object and nothing else: {"listener":"…","for_assistant":true}"#
         case verdictSchema: return #"Reply with one JSON object and nothing else: {"evidence":"…","missing":"…","committed":false,"status":"done","say":"…"}. status is done, not_done or impossible."#
         case partsSchema: return #"Reply with one JSON object and nothing else: {"parts":[{"part":"…","step":2,"done":true},{"part":"…","done":false}]}"#
+        case boxSchema: return #"Reply with one JSON object and nothing else: {"left":100,"top":100,"right":900,"bottom":900}"#
         case pointSchema: return #"Reply with one JSON object and nothing else: {"x":500,"y":500}"#
         default: return #"""
         Reply with one JSON object and nothing else. While more is needed after these steps:
@@ -573,7 +628,7 @@ struct Model {
         let system = strict ? system : system + "\n\n" + Self.form(for: schema)
         var body: [String: Any] = [
             "model": name, "temperature": 0, "stream": content != nil && !only, "reasoning_effort": effort,
-            "max_tokens": content == nil || only ? 1 : effort == "off" ? 1200 : effort == "low" && !patient ? 2000 : 3500,
+            "max_tokens": content == nil || only ? 1 : effort == "off" ? 1200 : effort == "low" && patience == 0 ? 2000 : 3500,
             "messages": [["role": "system", "content": system] as [String: Any]] + (content.map { [["role": "user", "content": $0]] } ?? []),
         ]
         if Self.trace, content != nil, !only { body["stream_options"] = ["include_usage": true] }
@@ -606,7 +661,7 @@ struct Model {
                 if Self.trace, line.contains("\"usage\":{") { print("TRACE usage", line.components(separatedBy: "\"usage\":").last ?? "") }
                 if Self.trace, line.hasPrefix("data: {"), let d = try? JSONSerialization.jsonObject(with: Data(line.dropFirst(6).utf8)) as? [String: Any], let delta = (d["choices"] as? [[String: Any]])?.first?["delta"] as? [String: Any] { thoughts += (delta["reasoning_content"] ?? delta["reasoning"]) as? String ?? "" }
                 if line.contains("reasoning") { thought += 1; if thinking == nil { thinking = Date().timeIntervalSince(start) } }
-                if thought > (Self.cap ?? (effort == "high" || patient ? 1500 : 350)) { break }  // Lost in thought. A quick answer is better
+                if thought > (Self.cap ?? max(effort == "high" ? 1500 : 350, patience)) { break }  // Lost in thought. A quick answer is better
                 continue
             }
             if first == nil { first = Date().timeIntervalSince(start) }

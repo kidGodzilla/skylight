@@ -35,6 +35,20 @@ final class Panel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
     override func constrainFrameRect(_ r: NSRect, to screen: NSScreen?) -> NSRect { r }
+
+    /// Paste and the like normally come from the Edit menu of the active app, which this never is.
+    static let edits: [(title: String, key: String, act: Selector)] = [
+        ("Undo", "z", Selector(("undo:"))), ("Redo", "Z", Selector(("redo:"))), ("Cut", "x", #selector(NSText.cut(_:))),
+        ("Copy", "c", #selector(NSText.copy(_:))), ("Paste", "v", #selector(NSText.paste(_:))), ("Select All", "a", #selector(NSText.selectAll(_:)))]
+
+    override func performKeyEquivalent(with e: NSEvent) -> Bool {
+        let held = e.modifierFlags.intersection([.command, .shift, .option, .control])
+        if e.type == .keyDown, held == .command || held == [.command, .shift], let text = firstResponder as? NSTextView,
+           let typed = e.characters(byApplyingModifiers: held)?.lowercased(),
+           let edit = Self.edits.first(where: { $0.key.lowercased() == typed && ($0.key != typed) == held.contains(.shift) }),
+           text.tryToPerform(edit.act, with: nil) { return true }
+        return super.performKeyEquivalent(with: e)
+    }
 }
 
 /// Reports the pointer, also while another app is active.

@@ -25,6 +25,7 @@ import SwiftUI
             Task { await Self.checkSetup(URL(fileURLWithPath: args[i + 1])); exit(0) }
             return
         }
+        NSApp.mainMenu = Self.menus()
         let snapshots = args.firstIndex(of: "--snapshot").flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil }
         let isDemo = args.contains("--demo") || snapshots != nil
         guard isDemo else { return Setup.needed ? showSetup() : begin(openDemo: false) }
@@ -35,6 +36,15 @@ import SwiftUI
         self.demo = demo
         let beat = args.firstIndex(of: "--demo").flatMap { args.indices.contains($0 + 1) ? Demo.Beat(rawValue: args[$0 + 1]) : nil }
         if let snapshots { demo.snapshots(to: URL(fileURLWithPath: snapshots)) } else { demo.play(only: beat) }
+    }
+
+    /// Without an Edit menu, ⌘V and the rest do nothing in the app's windows.
+    private static func menus() -> NSMenu {
+        let bar = NSMenu(), app = NSMenu(), edit = NSMenu(title: "Edit")
+        app.addItem(withTitle: "Quit Skylight", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        for e in Panel.edits { edit.addItem(withTitle: e.title, action: e.act, keyEquivalent: e.key) }
+        for m in [app, edit] { let i = NSMenuItem(); i.submenu = m; bar.addItem(i) }
+        return bar
     }
 
     private func begin(openDemo: Bool) {
@@ -82,11 +92,6 @@ import SwiftUI
 
     private func showSetup() {
         NSApp.setActivationPolicy(.regular)  // A Dock icon and menus, only until setup is over
-        let bar = NSMenu(), item = NSMenuItem(), menu = NSMenu()
-        menu.addItem(withTitle: "Quit Skylight", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        item.submenu = menu
-        bar.addItem(item)
-        NSApp.mainMenu = bar
         let model = Setup(), w = Self.setupWindow(model)
         w.delegate = self
         model.onFinish = { [weak self] openDemo in
