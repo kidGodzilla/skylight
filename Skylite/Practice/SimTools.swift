@@ -299,6 +299,14 @@ extension Practice {
         }
         check("which one isn't a price", Gate.kind(asking: "Which one should I buy?") == nil && Gate.yes("the right one") == nil && Gate.yes("go with the blue") == nil)
         let screen = [CGRect(x: 0, y: 0, width: 1512, height: 982)]
+        func look(_ extra: CGRect?) -> Shot {
+            let g = CGContext(data: nil, width: 1512, height: 982, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            g.setFillColor(.white); g.fill([CGRect(x: 0, y: 0, width: 1512, height: 982)])
+            if let extra { g.setFillColor(.black); g.fill([extra]) }
+            return try! Shot(of: g.makeImage()!, width: 768)
+        }
+        check("a card that changed is a change", look(nil).differs(from: look(CGRect(x: 700, y: 500, width: 40, height: 16))))
+        check("a blinking cursor and the clock aren't", !look(nil).differs(from: look(CGRect(x: 700, y: 500, width: 2, height: 20))) && !look(nil).differs(from: look(CGRect(x: 1400, y: 956, width: 60, height: 14))) && !look(nil).differs(from: look(nil)))
         check("the pointer stays out of corners", Hands.clear(CGPoint(x: 0, y: 981), of: screen) == CGPoint(x: 8, y: 974) && Hands.clear(CGPoint(x: 1512, y: 0), of: screen) == CGPoint(x: 1504, y: 8) && Hands.clear(CGPoint(x: 0, y: 500), of: screen) == CGPoint(x: 0, y: 500) && Hands.clear(CGPoint(x: 700, y: 981), of: screen) == CGPoint(x: 700, y: 981))
         check("same page", Web.same("https://en.wikipedia.org/wiki/Otter", "en.wikipedia.org/wiki/Otter") && Web.same("https://a.com/", "a.com") && !Web.same("https://a.com/x", "https://a.com/x?d=secret") && !Web.same("otter", "otter"))
         check("wants to be shown", Gate.wantsMarks("Show me where I press to build.") && Gate.wantsMarks("Circle the total.") && Gate.wantsMarks("Where are my drafts? Just show me.") && !Gate.wantsMarks("Just show me the email.") && !Gate.wantsMarks("Show me my drafts.") && Gate.onlyShow("Show me where I press to build. Just point at it.") && !Gate.onlyShow("Circle the total.") && !Gate.wantsMarks("Open the circle chart."))

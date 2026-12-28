@@ -290,6 +290,7 @@ struct Model {
     var url = Engine.base.appendingPathComponent("v1/chat/completions")
     var name = Engine.pack.repo
     var effort = "off"
+    var patient = false  // Lets a thought run on, where a rushed answer does harm
     var facts: [String] = []  // What the user asked to remember
     var now = Date()
     var tools = true  // Off while the demo apps are up: the calendar meant is then the demo's
@@ -399,8 +400,14 @@ struct Model {
     }
     private static func pictures(_ jpegs: [Data]) -> [[String: Any]] { jpegs.map { ["type": "image_url", "image_url": ["url": "data:image/jpeg;base64," + $0.base64EncodedString()]] } }
 
+    /// Everything done so far. The latest in full, and what came before cut short, so a long task never forgets where it began.
+    static func recall(_ steps: [String]) -> String {
+        let old = steps.dropLast(12), kept = old.suffix(200)
+        return ((old.count > kept.count ? ["(\(old.count - kept.count) earlier steps left out)"] : []) + kept.map { $0.count > 100 ? $0.prefix(100) + "…" : $0 } + steps.suffix(12)).joined(separator: "\n")
+    }
+
     private func decide(task: String, earlier: [Turn], steps: [String], window: String, windows: [String], minimized: [String], controls: [Control], commands: [String], notes: [String], jpeg: Data?, each: @escaping @MainActor (Action?) -> Void) async throws -> Reply {
-        let history = steps.isEmpty ? "none" : "\n" + steps.suffix(12).joined(separator: "\n")
+        let history = steps.isEmpty ? "none" : "\n" + Self.recall(steps)
         let start = Date()
         var reader = Plan.Reader(), taken: [Action] = [], hasty = false  // A second try, made without thinking: one step, then look again
         if Self.trace { print("TRACE sees " + Self.list(controls)); if !notes.isEmpty { print("TRACE read before\n" + notes.joined(separator: "\n")) } }
@@ -437,7 +444,7 @@ struct Model {
         let (out, _) = try await ask("""
         Request: \(task)
         Steps that were taken:
-        \(steps.suffix(40).map { String($0.prefix(400)) }.joined(separator: "\n"))
+        \(steps.suffix(200).map { String($0.prefix(steps.count > 40 ? 120 : 400)) }.joined(separator: "\n"))
         Now on screen: \(showing.joined(separator: "; "))
         The agent then said: \(say)
         """, system: """
@@ -479,9 +486,11 @@ struct Model {
     /// Looks at the screens from before and now with fresh eyes.
     func check(task: String, earlier: [Turn], steps: [String], claim: String, controls: [Control] = [], start: Data, before: Data, now: Data) async throws -> Verdict {
         let memory = earlier.isEmpty ? "" : "Earlier requests, for context:\n" + earlier.suffix(3).map(\.summary).joined(separator: "\n") + "\n\n"
-        let (out, _) = try await ask("""
+        var slow = self
+        slow.patient = true
+        let (out, _) = try await slow.ask("""
         \(memory)Task: \(task)
-        Steps taken: \(steps.isEmpty ? "none" : "\n" + steps.suffix(12).joined(separator: "\n"))
+        Steps taken: \(steps.isEmpty ? "none" : "\n" + Self.recall(steps))
         What the front window contains now: \(Self.list(controls))
         The agent says: \(claim)
         Is the task really done?
@@ -564,7 +573,7 @@ struct Model {
         let system = strict ? system : system + "\n\n" + Self.form(for: schema)
         var body: [String: Any] = [
             "model": name, "temperature": 0, "stream": content != nil && !only, "reasoning_effort": effort,
-            "max_tokens": content == nil || only ? 1 : effort == "off" ? 1200 : effort == "low" ? 2000 : 3500,
+            "max_tokens": content == nil || only ? 1 : effort == "off" ? 1200 : effort == "low" && !patient ? 2000 : 3500,
             "messages": [["role": "system", "content": system] as [String: Any]] + (content.map { [["role": "user", "content": $0]] } ?? []),
         ]
         if Self.trace, content != nil, !only { body["stream_options"] = ["include_usage": true] }
@@ -597,7 +606,7 @@ struct Model {
                 if Self.trace, line.contains("\"usage\":{") { print("TRACE usage", line.components(separatedBy: "\"usage\":").last ?? "") }
                 if Self.trace, line.hasPrefix("data: {"), let d = try? JSONSerialization.jsonObject(with: Data(line.dropFirst(6).utf8)) as? [String: Any], let delta = (d["choices"] as? [[String: Any]])?.first?["delta"] as? [String: Any] { thoughts += (delta["reasoning_content"] ?? delta["reasoning"]) as? String ?? "" }
                 if line.contains("reasoning") { thought += 1; if thinking == nil { thinking = Date().timeIntervalSince(start) } }
-                if thought > (Self.cap ?? (effort == "high" ? 1500 : 350)) { break }  // Lost in thought. A quick answer is better
+                if thought > (Self.cap ?? (effort == "high" || patient ? 1500 : 350)) { break }  // Lost in thought. A quick answer is better
                 continue
             }
             if first == nil { first = Date().timeIntervalSince(start) }

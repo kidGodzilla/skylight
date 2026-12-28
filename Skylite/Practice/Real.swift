@@ -70,7 +70,7 @@ extension Practice {
             while a.running {
                 try? await Task.sleep(for: .milliseconds(50))
                 if a.waiting { print("? \(a.status)"); a.stop("It asked") }
-                if Date().timeIntervalSince(t) > (go != nil ? 600 : plain ? 240 : 120) { a.stop("Timed out") }
+                if Date().timeIntervalSince(t) > (go != nil ? 600 : plain ? 900 : 120) { a.stop("Timed out") }
             }
             print(a.history.map { "   " + $0 }.joined(separator: "\n"))
             print("= \(a.phase == .done ? "done" : "NOT DONE") \(Int(Date().timeIntervalSince(t)))s \(a.steps.count) steps: \(a.status)")

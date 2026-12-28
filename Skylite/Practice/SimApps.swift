@@ -211,15 +211,20 @@ final class NotesApp: SimApp {
 }
 
 final class Finder: SimApp {
-    var files = ["budget.xlsx", "holiday.jpg", "report.pdf", "todo.txt"], trash: [String] = [], selected: Int?, editing: String?, fresh = false
+    var files = ["budget.xlsx", "holiday.jpg", "report.pdf", "todo.txt"], trash: [String] = [], selected: Int?, editing: String?, fresh = false, top = 0
     override var title: String { "Documents" }
     init() { super.init("Finder", r(120, 380, 720, 420)) }
     override func els() -> [El] {
-        files.enumerated().map { i, f in
-            let box = r(20, 60 + Double(i) * 42, 420, 36)
+        files.enumerated().dropFirst(top).prefix(8).map { i, f in
+            let box = r(20, 60 + Double(i - top) * 42, 420, 36)
             return selected == i && editing != nil ? El(id: "edit", kind: .field, label: "Name", frame: box, value: editing!) : El(id: "x:\(i)", kind: .row, label: f, frame: box, on: selected == i)
         }
     }
+    override func areas() -> [(label: String, more: String, frame: CGRect)] {
+        let n = files.count
+        return n > 8 ? [("Documents", Labels.more(above: Double(top) * 42, below: Double(max(n - top - 8, 0)) * 42) + "; " + Labels.whole(n), r(20, 60, 420, 336))] : []
+    }
+    override func scroll(up: Bool) { top = max(0, min(top + (up ? -6 : 6), max(0, files.count - 8))) }
     private func commit() { if let s = selected, let n = editing, !n.isEmpty { files[s] = n }; (editing, focus) = (nil, nil) }
     override func click(_ id: String, count: Int, right: Bool) {
         if id == "edit" { fresh = false; return }

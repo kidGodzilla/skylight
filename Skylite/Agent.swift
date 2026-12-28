@@ -96,7 +96,8 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
     private var previous: Shot?, idleLooks = 0, worked = false
     private var ahead: (task: String, work: Task<Look, Error>, feed: Feed)?  // Started before they finished speaking
     private var loops = Loops()
-    private var warned = false  // Told once that it is repeating itself
+    private var warnings = 0  // Times told that it is repeating itself, since anything new came of a step
+    private var doubted = 0   // Step count at the last doubt
     private var current: Task<Ending?, Error>?
     private var first: Shot?   // The screen when the task began
     private var checking = false            // Acting is over, only the last look is left
@@ -127,7 +128,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
     private var ignoreUserUntil = Date.distantPast
     private var travel = 0.0
     private var lastEscape = Date.distantPast
-    private let maxSteps = 60  // Looks. Going in circles ends it much sooner
+    private let maxSteps = 2000  // Looks. Only a runaway gets here: when to stop is the model's to say
     private var seen: Set<String> = [], stale: Set<Int> = []  // Screens so far, and the steps that led to nothing new
     private var combed = 0  // Times it was sent back for a part it had left out
 
@@ -533,7 +534,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         if let a = ahead, a.task != task { unlikely() }
         (steps, history, before, resumedAt) = ([], [], nil, 0)
         (first, doubts, checking, upNext) = (nil, 0, false, nil)
-        (warned, unseen, previous, idleLooks, worked, blind, balked) = (false, false, nil, 0, false, false, false)
+        (warnings, doubted, unseen, previous, idleLooks, worked, blind, balked) = (0, 0, false, nil, 0, false, false, false)
         (carried, sentAt, pointed, waited) = ([], nil, false, false)
         loops = Loops()
         (seen, stale, combed) = ([], [], 0)
@@ -657,7 +658,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
                 guard takenOver || !corrections.isEmpty || restated != nil || judging > 0 || resumed(error) else { throw error }
             }
         }
-        return Ending(text: "I stopped after \(maxSteps) steps.", finished: false)
+        return Ending(text: "I stopped after looking \(maxSteps) times.", finished: false)
     }
 
     /// A step dropped to judge some words, which turned out not to be for us, is simply taken again.
@@ -732,6 +733,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
                 let shot = try await now.picture!.value  // Nothing it named had changed, so go by the picture
                 worked = shot.differs(from: before)
                 history[history.count - 1] = last + (worked ? " (screen changed)" : " (no visible change)")
+                if worked { warnings = 0 } else { stale.insert(steps.count) }
             }
             unseen = false
             // Names say nearly everything, and reading the picture takes as long as all the rest. It is shown when they don't, or when something went wrong.
@@ -880,20 +882,20 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
                 }
                 // The same step making the same change again means something in between undid it.
                 let again = loops.see(next.state, after: "\(a.action) \(a.text ?? "")")
-                if again > 2 { return (false, false, next, Ending(text: "I kept doing and undoing the same thing, so I stopped.", finished: false)) }
+                if again > 5 { return (false, false, next, Ending(text: "I kept doing and undoing the same thing, so I stopped.", finished: false)) }
                 now = next
-                if again == 2 {
+                if again >= 2 {
                     rethink = true
-                    history.append("You have now made this same change twice, so you are doing and undoing it. If the screen is how the Task wants it, you are done. Otherwise try another way.")
+                    history.append("You have now made this same change \(again) times, so you are doing and undoing it. If the screen is how the Task wants it, you are done. Otherwise try another way.")
                     return (false, false, now, nil)
                 }
                 // Archiving ten messages is the same click ten times, each with a new result.
                 if seen.isEmpty { seen.insert(now.state) }
-                if next.state.isEmpty || !seen.insert(next.state).inserted { stale.insert(steps.count) }
+                if !next.state.isEmpty, seen.insert(next.state).inserted { warnings = 0 } else if !unseen { stale.insert(steps.count) }  // Unseen: the picture tells, at the next look
                 if repeats(a) {
-                    if warned { return (false, false, now, Ending(text: "I'm going in circles, so I stopped.", finished: false)) }
-                    (warned, rethink, resumedAt) = (true, true, steps.count)
-                    history.append("You are repeating yourself and it isn't working. Do something different: another control, a shortcut, a menu, or scroll.")
+                    if warnings >= 4 { return (false, false, now, Ending(text: "I'm going in circles, so I stopped.", finished: false)) }
+                    (warnings, rethink, resumedAt) = (warnings + 1, true, steps.count)
+                    history.append("You are repeating yourself and it isn't working. Do something different: another control, a shortcut, a menu, or scroll. If nothing is left to try, give no steps and say what stopped you.")
                     return (false, false, now, nil)
                 }
                 if unseen, ![.key, .type].contains(a.action) { return (try await feed.step(i + 1) == nil, false, now, nil) }  // It may not have worked, so look before building on it
@@ -902,10 +904,10 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         return (true, sure, now, nil)
     }
 
-    /// Three of the last six steps being the same one means it is going in circles.
+    /// Three of the last few steps being the same one, with nothing to show for it, means it is going in circles.
     private func repeats(_ a: Action) -> Bool {
         guard a.action != .scroll, a.action != .wait else { return false }
-        let recent = steps.dropFirst(resumedAt).filter { stale.contains($0.id) || $0.action.action == .fill }
+        let recent = steps.dropFirst(resumedAt).suffix(10).filter { stale.contains($0.id) || $0.action.action == .fill }
         return recent.suffix(6).filter { $0.action.resembles(a) }.count >= 3 || (a.action == .fill && recent.suffix(3).filter { $0.action.resembles(a) && $0.action.text == a.text }.count >= 2)
     }
 
@@ -918,6 +920,12 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         if (a.action == .use && a.tool == nil) || ([.window, .open_app, .key, .menu].contains(a.action) && (a.text ?? "").isEmpty) {
             steps.append(step)
             history.append("\(n). \(a.action.rawValue) failed: \(a.action == .use ? "tool" : "text") is missing")
+            rethink = true
+            return .look
+        }
+        // A bare position is often one copied from an earlier step, and nothing could tell that it is the wrong one
+        if c == nil, a.id == nil, a.target.isEmpty, a.x != nil, [.click, .double_click, .right_click].contains(a.action) {
+            history.append("Not clicked: say in target what is at that place, by the words or picture on it, with its x,y")
             rethink = true
             return .look
         }
@@ -1166,7 +1174,8 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         case .done: return Ending(text: say ?? v.say, finished: true)
         case .impossible: return Ending(text: v.say, finished: false)
         case .not_done:
-            doubts += 1
+            if steps.count - doubted > 6 { doubts = 0 }  // Much has been done since, so this is not the same doubt again
+            (doubts, doubted) = (doubts + 1, steps.count)
             if doubts > 2 { return Ending(text: "I couldn't finish this. Still missing: \(v.missing)", finished: false) }
             history.append("Checked the screen: probably not done. \(v.evidence) Still missing: \(v.missing)")
             rethink = true

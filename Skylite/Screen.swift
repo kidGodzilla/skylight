@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 
 struct Shot {
     var jpeg: Data
-    var thumb: [UInt8]  // 64x40 gray, for change detection
+    var thumb: [UInt8]  // Small and gray, for change detection
     var full: CGImage?  // As sharp as it was taken, for a closer look
 
     init(jpeg: Data, thumb: [UInt8]) { (self.jpeg, self.thumb) = (jpeg, thumb) }
@@ -39,18 +39,28 @@ struct Shot {
         return data as Data
     }
 
+    private static let across = 512, down = 320
     static func thumb(of image: CGImage) -> [UInt8] {
-        var thumb = [UInt8](repeating: 0, count: 64 * 40)
+        var thumb = [UInt8](repeating: 0, count: across * down)
         thumb.withUnsafeMutableBytes { buf in
-            let ctx = CGContext(data: buf.baseAddress, width: 64, height: 40, bitsPerComponent: 8, bytesPerRow: 64,
+            let ctx = CGContext(data: buf.baseAddress, width: across, height: down, bitsPerComponent: 8, bytesPerRow: across,
                                 space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)
-            ctx?.draw(image, in: CGRect(x: 0, y: 0, width: 64, height: 40))
+            ctx?.interpolationQuality = .high
+            ctx?.draw(image, in: CGRect(x: 0, y: 0, width: across, height: down))
         }
         return thumb
     }
 
+    /// Whether anything as large as a short word is different. A blinking cursor is too narrow to count, and the menu bar's clock is left out.
     func differs(from other: Shot) -> Bool {
-        zip(thumb, other.thumb).contains { abs(Int($0) - Int($1)) > 10 }
+        guard thumb.count == other.thumb.count else { return true }
+        var cells = 0, columns = Set<Int>()
+        for i in (Self.across * 12)..<max(thumb.count, Self.across * 12) where i < thumb.count && abs(Int(thumb[i]) - Int(other.thumb[i])) > 24 {
+            cells += 1
+            columns.insert(i % Self.across)
+            if cells >= 6, columns.count >= 4 { return true }
+        }
+        return false
     }
 }
 

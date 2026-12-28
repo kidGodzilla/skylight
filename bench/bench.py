@@ -95,7 +95,7 @@ def one(name, m, seed, pack, app, out):
     try:
         b._begin(); t.setup(b)
         if t.check(b) is None: r['result'] = 'broken: passes before it began'; return r
-        p = subprocess.run([app + '/Contents/MacOS/Skylight', '--practice', '--own-engine', '--effort', 'auto', '--width', '768', '--pack', pack, 'real', *t.say, '--plain'], capture_output=True, text=True, timeout=900 + 240 * len(t.say))
+        p = subprocess.run([app + '/Contents/MacOS/Skylight', '--practice', '--own-engine', '--effort', 'auto', '--width', '768', '--pack', pack, 'real', *t.say, '--plain'], capture_output=True, text=True, timeout=900 + 900 * len(t.say))
         log = p.stdout + p.stderr; open(f'{out}/{name}.{pack}.log', 'w').write(log)
         if 'STOPPED: someone' in log or 'never idle' in log: return None
         ends = re.findall(r'^= (done|NOT DONE) (\d+)s (\d+) steps: ?(.*?)(?=^> |\Z)', p.stdout, re.M | re.S)
