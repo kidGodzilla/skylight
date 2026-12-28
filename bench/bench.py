@@ -7,7 +7,7 @@
   bench.py prove [set] [--screen]     each task must fail before it is done and pass once its own solution has run. Without --screen, only what needs no app
   bench.py compile [set]              its AppleScripts, without running them
   bench.py go    [set] --seed N       the whole session: prove on screen, then run. Leave the Mac unlocked and alone
-  bench.py run   [set] --seed N [--packs 4bpw,2.25bpw] [--app path] [--only a,b] [--idle 120]
+  bench.py run   [set] --seed N [--packs 4bpw,2.25bpw] [--app path] [--only a,b] [--idle 120] [--no-calendar]
   bench.py report [set] --seed N      scores per category
   bench.py burn  family               a sealed family someone looked into becomes practice"""
 import glob, importlib.util, json, os, random, re, statistics, subprocess, sys, time
@@ -25,6 +25,8 @@ def families(which):
         s = importlib.util.spec_from_file_location('family_' + name.replace('-', '_'), p); m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
         if m.CATEGORY not in CATEGORIES: sys.exit(f'{name}: no category {m.CATEGORY}')
         out[name] = m
+    if '--no-calendar' in sys.argv:   # Someone else may see the calendar, so nothing goes in it
+        for n in [n for n in out if re.search(r'calendar|\bevents?\b', open(f'{HERE}/{which}/{n}.py').read().replace('reminders-calendar', ''), re.I)]: del out[n]
     only = set((opt('--only') or '').split(',')) - {''}
     return {k: v for k, v in out.items() if not only or k in only}
 def made(m, name, seed): return m.make(random.Random(f'{name}/{seed}'))
@@ -33,10 +35,10 @@ def idle():
     m = re.search(r'"HIDIdleTime" = (\d+)', subprocess.run(['ioreg', '-c', 'IOHIDSystem'], capture_output=True, text=True).stdout); return int(m[1]) / 1e9 if m else 0
 def locked(): return 'IsLocked"=Yes' in subprocess.run(['ioreg', '-n', 'Root', '-d1'], capture_output=True, text=True).stdout
 def stuck():
-    """Split screen left open, or not one window showing. Once left the whole Mac unusable, so it ends the run."""
+    """Split screen left open, or a Mac that can't show a window. Once left the whole Mac unusable, so it ends the run."""
     for _ in range(3):
         s = kit.screen()
-        if not s['split'] and s['windows']: return False
+        if not s['split'] and (s['windows'] or subprocess.run([kit.HERE + '/screen', '--draws'], capture_output=True, text=True, timeout=15).stdout.strip() == 'true'): return False
         time.sleep(2)
     return True
 

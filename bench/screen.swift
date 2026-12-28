@@ -1,4 +1,13 @@
 import AppKit
+// --draws: can the Mac still show a window at all? Opens a small one of its own for a moment. An empty desktop is fine, one that can't draw is not.
+if CommandLine.arguments.contains("--draws") {
+    let app = NSApplication.shared; app.setActivationPolicy(.accessory)
+    let w = NSWindow(contentRect: NSRect(x: 700, y: 500, width: 120, height: 80), styleMask: [.borderless], backing: .buffered, defer: false)
+    w.level = .floating; w.ignoresMouseEvents = true; w.orderFrontRegardless()
+    RunLoop.main.run(until: Date() + 0.4)
+    let on = (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []).contains { $0[kCGWindowNumber as String] as? Int == w.windowNumber }
+    print(on); exit(0)
+}
 // The state of the screen as JSON: whether split screen was left open, and every ordinary window showing.
 let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
 var split = false, windows: [[String: Any]] = []
