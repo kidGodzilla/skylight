@@ -19,8 +19,8 @@ enum Tool: String, Codable, CaseIterable {
     static let guide = """
     use: does these directly. Faster and surer than clicking, and no app need be open. Set tool and only the fields shown. Dates are like "2026-03-09 14:30". item is a number [7] from an earlier result, so list or find first. \
     If the task is about a window on screen, work in that window, not with a tool. Something to tick off, or what is left to do, means reminders unless a window shows it. If no tool fits, use the screen.
-    today (events and reminders; from = another day), calendar_list (from, to, text = in title), calendar_add (text, from, to), calendar_move (item, from = new start, to), reminders_list, reminders_add (text, from = due), \
-    files_rename (item, text), files_move (item, text = folder like "Documents/Taxes"), shortcuts_list, web (text = address or search, to = browser), selection (reads the selected text), clipboard (reads it; with text, replaces it)
+    today (events and reminders; from = another day), calendar_list (from, to, text = in title), calendar_add (text, from, to), calendar_move (item, from = new start, to), reminders_list, reminders_add (text, from = due, to = list, if one is named), \
+    files_rename (item, text), files_move (item, text = folder like "Documents/Taxes", made if it isn't there yet), shortcuts_list, web (text = address or search, to = browser), selection (reads the selected text), clipboard (reads it; with text, replaces it)
     item only: calendar_delete, reminders_done, files_read, files_open, files_trash
     text only: contacts_find, files_find (words in name or contents), shortcuts_run (exact name), remember (one fact, only if asked to), forget, history_find (words from earlier requests, for "like last time"), calc ("15% of 80", "5 miles in km"), \
     timer ("10 minutes tea", "left", "cancel"), media (play, pause, next, previous, playing), system ("volume 40", "volume up", "mute", "brightness 60", "dark on", "lock", "battery"), app_quit, eject (a disk or drive, by name)
@@ -129,13 +129,22 @@ struct Mixup {
             return "deleted \(was)"
         case .reminders_list:
             try await allowReminders()
-            let some = await open(until: nil).filter { text.isEmpty || ($0.title ?? "").localizedCaseInsensitiveContains(text) }
+            let some = await open(until: nil).filter { text.isEmpty || ($0.title ?? "").localizedCaseInsensitiveContains(text) || $0.calendar?.title.localizedCaseInsensitiveContains(text) == true }
                 .sorted { ($0.dueDateComponents?.date ?? .distantFuture) < ($1.dueDateComponents?.date ?? .distantFuture) }.prefix(40)
             return some.isEmpty ? "no open reminders\(text.isEmpty ? "" : " with “\(text)”")" : some.map { "[\(number(.reminder($0)))] \(line($0))" }.joined(separator: "\n")
         case .reminders_add:
             let title = try need()
             try await allowReminders()
-            guard let list = store.defaultCalendarForNewReminders() else { throw ModelError("no reminders list to add to") }
+            let lists = store.calendars(for: .reminder).filter(\.allowsContentModifications)
+            let list: EKCalendar
+            if let want = a.to?.trimmingCharacters(in: .whitespaces), !want.isEmpty {
+                let near = lists.filter { $0.title.localizedCaseInsensitiveContains(want) || want.localizedCaseInsensitiveContains($0.title) }
+                guard let hit = lists.first(where: { $0.title.localizedCaseInsensitiveCompare(want) == .orderedSame }) ?? (near.count == 1 ? near[0] : nil) else { throw ModelError("no reminders list is called “\(want)”. The lists are: \(lists.prefix(30).map(\.title).joined(separator: ", "))") }
+                list = hit
+            } else {
+                guard let usual = store.defaultCalendarForNewReminders() else { throw ModelError("no reminders list to add to") }
+                list = usual
+            }
             let r = EKReminder(eventStore: store)
             (r.title, r.calendar) = (title, list)
             if a.from?.isEmpty == false {
@@ -167,9 +176,12 @@ struct Mixup {
             if !f.hasDirectoryPath, !f.pathExtension.isEmpty, (name as NSString).pathExtension.lowercased() != f.pathExtension.lowercased() { name += "." + f.pathExtension }
             return "renamed, now " + short(try move(f, to: f.deletingLastPathComponent().appendingPathComponent(name), item: a.item!))
         case .files_move:
-            let f = try file(a), folder = try allowed(resolve(try need()))
-            guard (try? folder.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true else { throw ModelError("there is no folder \(short(folder))") }
-            return "moved, now " + short(try move(f, to: folder.appendingPathComponent(f.lastPathComponent), item: a.item!))
+            let f = try file(a), folder = try allowed(place(try need(), beside: f)), made = !FileManager.default.fileExists(atPath: folder.path)
+            func isFolder(_ u: URL) -> Bool { (try? u.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true }
+            // Sorting things into folders starts with making them. Only inside one that is there, so a wrong path doesn't grow a tree of its own
+            if made, isFolder(folder.deletingLastPathComponent()), FileManager.default.fileExists(atPath: f.path) { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false) }
+            guard isFolder(folder) || isFolder(URL(fileURLWithPath: folder.path)) else { throw ModelError("there is no folder \(short(folder))") }
+            return (made ? "made that folder and moved it in, now " : "moved, now ") + short(try move(f, to: folder.appendingPathComponent(f.lastPathComponent), item: a.item!))
         case .files_trash:
             let f = try file(a)
             try FileManager.default.trashItem(at: f, resultingItemURL: nil)
@@ -257,7 +269,7 @@ struct Mixup {
 
     private func line(_ r: EKReminder) -> String {
         let due = r.dueDateComponents.flatMap { c in Calendar.current.date(from: c).map { c.hour == nil ? When.day($0) : When.say($0) } }
-        return (r.title ?? "untitled").prefix(160) + (due.map { ", due \($0)" } ?? "")
+        return (r.title ?? "untitled").prefix(160) + (due.map { ", due \($0)" } ?? "") + (r.calendar.map { " (list: \($0.title.prefix(40)))" } ?? "")
     }
 
     private func contacts(_ name: String) async throws -> String {
@@ -277,6 +289,17 @@ struct Mixup {
 
     private func short(_ f: URL) -> String { f.path.hasPrefix(home.path) ? "~" + f.path.dropFirst(home.path.count) : f.path }
 
+    /// A folder to move into. People, and the model, leave out where it is: “Taxes/2026” may be on the desktop, or beside the file.
+    private func place(_ path: String, beside f: URL) -> URL {
+        let first = resolve(path)
+        func there(_ u: URL) -> Bool { FileManager.default.fileExists(atPath: u.path) }
+        guard !path.hasPrefix("/"), !path.hasPrefix("~"), !there(first) else { return first }
+        let here = f.deletingLastPathComponent(), roots = ["Desktop", "Documents", "Downloads"].map { home.appendingPathComponent($0) }
+        let could = ([here, here.deletingLastPathComponent()] + roots).map { $0.appendingPathComponent(path) }
+        if let hit = could.first(where: there) { return hit }
+        if !path.contains("/") { return here.appendingPathComponent(path) }  // A new one goes beside the file, not loose in the home folder
+        return there(first.deletingLastPathComponent()) ? first : could.first { there($0.deletingLastPathComponent()) } ?? first
+    }
     private func resolve(_ path: String) -> URL {
         if path.hasPrefix("~") { return home.appendingPathComponent(String(path.dropFirst(path.hasPrefix("~/") ? 2 : 1))) }
         return path.hasPrefix("/") ? URL(fileURLWithPath: path) : home.appendingPathComponent(path)
@@ -315,6 +338,35 @@ struct Mixup {
         guard !found.isEmpty else { return "no file with “\(words)” in its name or contents\(note)" }
         let lines = found.prefix(15).map { f in "[\(number(.file(f.url)))] \(short(f.url)), changed \(When.day(f.changed))" }
         return lines.joined(separator: "\n") + (found.count > 15 ? "\nand \(found.count - 15) more" : "") + note
+    }
+
+    /// What a request calls by name, with what is in its folders, numbered for the files tools. Empty if nothing has such a name.
+    func named(in said: String) async -> String {
+        let names = Places.names(in: said), start = home
+        guard let query = Places.query(names) else { return "" }
+        async let near = Places.about(said) ? Task.detached { Places.near(start, names) }.value : []
+        let out = (try? await run("/usr/bin/mdfind", ["-onlyin", home.path, query], seconds: 1)) ?? ""
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isPackageKey, .contentModificationDateKey]
+        func info(_ f: URL) -> (folder: Bool, changed: Date) {
+            let v = try? f.resourceValues(forKeys: keys)
+            return (v?.isDirectory == true && v?.isPackage != true, v?.contentModificationDate ?? .distantPast)
+        }
+        let fresh = await near.map(\.path), known = Set(fresh)
+        var hits = (fresh + out.components(separatedBy: "\n").filter { !$0.isEmpty && !known.contains($0) }.prefix(400)).map { URL(fileURLWithPath: $0) }.filter(visible).filter { !["Desktop", "Documents", "Downloads"].contains($0.lastPathComponent) || $0.pathComponents.count > home.pathComponents.count + 1 }
+        // The longest name fits best, then what lies nearest to hand
+        hits.sort { let a = $0.deletingPathExtension().lastPathComponent.count, b = $1.deletingPathExtension().lastPathComponent.count; return a != b ? a > b : $0.pathComponents.count < $1.pathComponents.count }
+        guard !hits.isEmpty else { return "" }
+        var lines: [String] = []
+        for f in hits.prefix(5) {
+            let i = info(f)
+            var line = "[\(number(.file(f)))] \(i.folder ? "folder" : "file") \(short(f))" + (i.folder ? "" : ", changed \(When.say(i.changed))")
+            if i.folder, lines.count < 3, let inside = try? FileManager.default.contentsOfDirectory(at: f, includingPropertiesForKeys: Array(keys), options: .skipsHiddenFiles) {
+                let all = inside.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+                line += all.isEmpty ? ", empty" : ", holding: " + all.prefix(30).map { let k = info($0); return "[\(number(.file($0)))] \($0.lastPathComponent)" + (k.folder ? " (folder)" : " (changed \(When.say(k.changed)))") }.joined(separator: "; ") + (all.count > 30 ? "; and \(all.count - 30) more" : "")
+            }
+            lines.append(line)
+        }
+        return lines.joined(separator: "\n")
     }
 
     /// Looks at every visible file name, nearest folders first, for a few seconds at most.

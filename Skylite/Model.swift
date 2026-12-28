@@ -538,14 +538,14 @@ struct Model {
     """
 
     /// Looks at the screens from before and now with fresh eyes.
-    func check(task: String, earlier: [Turn], steps: [String], claim: String, controls: [Control] = [], start: Data, before: Data, now: Data) async throws -> Verdict {
+    func check(task: String, earlier: [Turn], steps: [String], claim: String, window: String = "", controls: [Control] = [], start: Data, before: Data, now: Data) async throws -> Verdict {
         let memory = earlier.isEmpty ? "" : "Earlier requests, for context:\n" + earlier.suffix(3).map(\.summary).joined(separator: "\n") + "\n\n"
         var slow = self
         slow.patience = 1500
         let (out, _) = try await slow.ask("""
         \(memory)Task: \(task)\(Agent.goesOn(task) ? "\nThis one goes on: it is done only when it is over or stuck, or after as much as was asked for. Some moves made are not_done." : "")
         Steps taken: \(steps.isEmpty ? "none" : "\n" + Self.recall(steps))
-        What the front window contains now: \(Self.list(controls))
+        \(window.isEmpty ? "" : "The front window now: \(window)\n")What the front window contains now: \(Self.list(controls))
         The agent says: \(claim)
         Is the task really done?
         The three screens follow, oldest first.
@@ -554,7 +554,7 @@ struct Model {
             if effort != "off" {
                 var quick = self
                 quick.effort = "off"
-                return try await quick.check(task: task, earlier: earlier, steps: steps, claim: claim, controls: controls, start: start, before: before, now: now)
+                return try await quick.check(task: task, earlier: earlier, steps: steps, claim: claim, window: window, controls: controls, start: start, before: before, now: now)
             }
             throw ModelError("Unreadable reply: \(out.prefix(200))")
         }

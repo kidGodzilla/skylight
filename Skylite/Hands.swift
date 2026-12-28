@@ -379,6 +379,7 @@ struct RealTouch: Touch {
     // MARK: Acting
 
     func act(_ a: Action, on c: Control?) async throws -> Outcome {
+        if a.action == .key, a.text?.lowercased() == "escape", panel != nil, await putAway() { return Outcome(proof: .reacted, note: "closed the panel, keeping what was changed in it", mouse: true) }
         guard let c, c.element != nil, [.click, .double_click, .right_click, .fill, .type, .scroll, .key].contains(a.action) else {
             let note = try await perform(a)
             return Outcome(proof: a.action == .window ? .confirmed : .unknown, note: note ?? "", mouse: ![.window, .open_app, .wait].contains(a.action))
@@ -391,7 +392,14 @@ struct RealTouch: Touch {
         case .right_click: out = try await menu(t)
         case .double_click:
             if t.actions.contains("AXOpen") { out = try await press(t, "AXOpen", verb: "opened") } else { out = try await click(t, count: 2) }
-        case .fill: out = try await fill(t, a.text ?? "")
+        case .fill:
+            out = try await fill(t, a.text ?? "")
+            // A page of writing is one field. Filling in its body after its title leaves only the body
+            let was = Self.plain(t.live.value), now = Self.plain(a.text ?? "")
+            if t.live.role == "AXTextArea", !t.live.secret, was.count > 2, !now.isEmpty, wrote == was, !Reach.loose(now).contains(Reach.loose(was)) {
+                out = Outcome(proof: .unknown, note: out.note + ". This replaced “\(was.prefix(120))”, typed there a moment ago, which is gone now. If that belongs there too, fill in all of it together", mouse: out.mouse)
+            }
+            wrote = now
         case .type: out = try await type(t, a.text ?? "")
         case .key:
             _ = await focus(t)
@@ -414,8 +422,38 @@ struct RealTouch: Touch {
             }
         }
         if out.proof == .nothing { ignored = Self.key(c) }
+        else if !t.web, a.action == .fill || ["checkbox", "switch", "option", "slider"].contains(c.role) {
+            let e = t.e
+            if let p = await AX.run(t.pid, { AX.holder(of: e, where: { $0 == "AXPopover" }) }) { panel = (p, t.pid) }
+        }
         known = out.proof == .confirmed || out.proof == .reacted
         return out
+    }
+
+    /// What it last filled in, to notice when it writes over its own words.
+    private var wrote = ""
+    /// A small panel something was changed in. Some apps keep the change only once it closes.
+    private var panel: (e: AXUIElement, pid: pid_t)?
+    /// Closes that panel, if it is still open. True if it did.
+    func putAway() async -> Bool {
+        guard let p = panel else { return false }
+        panel = nil
+        func open() -> Bool { AX.frame(p.e).map { $0.width > 0 } ?? false }
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == p.pid, await AX.run(p.pid, open) else { return false }
+        // Escape would throw away what was typed. Clicking beside it keeps it, so this looks for a bare spot along the top of the window
+        let app = AXUIElementCreateApplication(p.pid)
+        let spot = await AX.run(p.pid) { () -> CGPoint? in
+            guard let w = AX.holder(of: p.e, where: { $0 == "AXWindow" }).flatMap(AX.frame) ?? AX.front(app).flatMap(AX.frame), let box = AX.frame(p.e) else { return nil }
+            for y in [12.0, 26] { for part in [0.5, 0.4, 0.6, 0.3, 0.7, 0.25] {
+                let at = CGPoint(x: w.minX + w.width * part, y: w.minY + y)
+                var hit: AXUIElement?
+                guard !box.insetBy(dx: -8, dy: -8).contains(at), AXUIElementCopyElementAtPosition(app, Float(at.x), Float(at.y), &hit) == .success, let hit else { continue }
+                if ["AXWindow", "AXToolbar", "AXGroup", "AXSplitGroup", "AXStaticText", "AXPopover"].contains(AX.string(hit, kAXRoleAttribute)) { return at }
+            } }
+            return nil
+        }
+        guard let spot, (try? await touch.click(spot, count: 1, right: false)) != nil else { return false }
+        return await wait(p.pid, 0.8) { !open() }
     }
 
     private func perform(_ a: Action) async throws -> String? {
@@ -442,7 +480,7 @@ struct RealTouch: Touch {
     /// A control that was checked a moment ago.
     private struct Target {
         var c: Control, e: AXUIElement, pid: pid_t, live: Labels.Live, actions: [String], web: Bool
-        var name: String { c.label.isEmpty ? "the \(c.role)" : "“\(c.label.prefix(60))”" }
+        var name: String { (c.label.isEmpty ? "the \(c.role)" : "“\(c.label.prefix(60))”") + (c.inside.isEmpty ? "" : " of “\(c.inside)”") }
     }
 
     /// Makes sure it is still the same thing, finding it again if the app has redrawn it. Throws before anything is pressed.
@@ -670,6 +708,19 @@ struct RealTouch: Touch {
         }
         let unsure = Outcome(proof: .unknown, note: "filled in \(t.name), but the app isn't answering, so look before going on")
         if !lines, !(t.web && t.live.secret) {  // A page isn't told when a password is set directly. Return inside a one-line field has to be a real key
+            // The small panels of apps show words put there directly and then forget them, so the last letter goes in with a real key
+            if !t.web, ready, text.count > 1, await AX.run(t.pid, { AX.string(e, kAXIdentifierAttribute) == "saveAsNameTextField" || AX.holder(of: e, where: { $0 == "AXPopover" }) != nil }) {
+                let most = await AX.run(t.pid) { () -> Bool in
+                    var all = CFRange(location: 0, length: AX.get(e, kAXNumberOfCharactersAttribute) as? Int ?? 0)
+                    guard AX.settable(e, kAXSelectedTextAttribute), let r = AXValueCreate(.cfRange, &all), AX.set(e, kAXSelectedTextRangeAttribute, r) == .success else { return false }
+                    return AX.set(e, kAXSelectedTextAttribute, String(text.dropLast()) as CFString) == .success
+                }
+                if most {
+                    try await forward(t)
+                    try await touch.type(String(text.suffix(1)), slowly: false)
+                    if case .yes(let o) = await landed(true) { return o }
+                }
+            }
             for way in t.web ? [0] : [1, 0] {
                 let tried = await AX.run(t.pid) { () -> Bool in
                     if way == 0 { return AX.set(e, kAXValueAttribute, text as CFString) == .success }

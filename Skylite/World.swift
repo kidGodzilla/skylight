@@ -10,6 +10,7 @@ struct Control {
     var onReturn = false      // Return or Space would press it
     var element: AXUIElement?  // The thing itself, so it can be pressed without aiming
     var web = false           // In a page, which plays by other rules
+    var inside = ""         // The row it is in, for a button in a list
     var twin = false          // Others here have the same role and name, like a Delete on every row
     var own = ""              // Its own name, before any borrowed from the words beside it
     /// The button browsers show while a page is on its way.
@@ -41,6 +42,7 @@ struct Control {
     var line: String {
         if role == "text", !value.isEmpty { return "text \"" + "\(label): \(value)".prefix(700).replacingOccurrences(of: "\n", with: " ") + "\"" }
         var s = role + " " + (label.isEmpty ? "unnamed" : "\"\(label.prefix(role == "text" ? 700 : 90).replacingOccurrences(of: "\n", with: " "))\"")
+        if !inside.isEmpty { s += " of row “\(inside.replacingOccurrences(of: "\n", with: " "))”" }
         if !value.isEmpty { s += " = " + value.prefix(focused || value.contains("\n") ? 1500 : 120).replacingOccurrences(of: "\n", with: " / ") }
         return focused ? s + " (typing goes here)" : onReturn ? s + " (Return presses it)" : s
     }
@@ -128,11 +130,20 @@ struct Loops {
     var pageless: Bool { get }
     /// Where the front window is.
     var frontFrame: CGRect? { get }
+    /// Where the document in the front window is saved, if it is a file.
+    var frontFile: String? { get }
+    /// Closes a small panel that was changed, so the app keeps the change.
+    func putAway() async -> Bool
+    /// Files and folders a request calls by name.
+    func named(in said: String) async -> String
 }
 extension World {
     var pageless: Bool { false }
     func seek(_ said: String) {}
     var frontFrame: CGRect? { nil }
+    var frontFile: String? { nil }
+    func putAway() async -> Bool { false }
+    func named(in said: String) async -> String { "" }
 }
 
 extension World {
@@ -188,9 +199,33 @@ extension World {
     var pageless: Bool { reach.pageless }
     var frontFrame: CGRect? { Windows.frontFrame() }
     func seek(_ said: String) { reach.said = said }
+    private(set) var frontFile: String?
+    func putAway() async -> Bool { await reach.putAway() }
+    nonisolated private static func file(of pid: pid_t?) async -> String? {
+        guard let pid, pid != AX.me else { return nil }
+        return await AX.run(pid) { AX.front(AXUIElementCreateApplication(pid)).flatMap { place(AX.string($0, kAXDocumentAttribute)) } }
+    }
+    /// “~/Desktop/Letters/April.txt”, or nothing if it isn't a file.
+    nonisolated static func place(_ document: String) -> String? {
+        guard let u = URL(string: document), u.isFileURL, !u.path.isEmpty, u.path != "/" else { return nil }
+        let home = FileManager.default.homeDirectoryForCurrentUser.path, cloud = home + "/Library/Mobile Documents/"
+        if u.path.hasPrefix(cloud) { return "iCloud Drive/" + u.path.dropFirst(cloud.count).replacingOccurrences(of: "com~apple~CloudDocs/", with: "").replacingOccurrences(of: "com~apple~", with: "").replacingOccurrences(of: "/Documents/", with: "/") }
+        return u.path.hasPrefix(home + "/") ? "~" + u.path.dropFirst(home.count) : u.path
+    }
+    private var looked: (said: String, work: Task<String, Never>)?
+    func named(in said: String) async -> String {
+        if let l = looked, l.said == said { return await l.work.value }
+        let work = Task { await tools.named(in: said) }
+        looked = (said, work)
+        return await work.value
+    }
     func controls() async -> [Control] {
         Screen.follow()
-        return await reach.controls(of: front, in: Screen.frame)
+        let pid = front
+        async let file = Self.file(of: pid)
+        let all = await reach.controls(of: pid, in: Screen.frame)
+        frontFile = await file
+        return all
     }
     func perform(_ a: Action) async throws -> String? {
         await reach.mark(front)

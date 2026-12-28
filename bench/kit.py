@@ -21,6 +21,23 @@ def screen():
     if not os.path.exists(exe) or os.path.getmtime(exe) < os.path.getmtime(src): subprocess.run(['swiftc', '-O', src, '-o', exe], check=True)
     return json.loads(subprocess.run([exe], capture_output=True, text=True, timeout=15).stdout)
 
+def ahead(): return osa('tell application "System Events" to get name of first application process whose frontmost is true')
+def front(app):
+    """Makes sure it is in front. An app that was hidden a moment ago does not always come back on the first ask."""
+    for i in range(12):
+        if ahead() == app: return
+        subprocess.run(['open', '-a', app], timeout=15); time.sleep(.5)
+    raise Unsafe(app + ' would not come to the front')
+
+def settle():
+    """Reminders shows a change at once but only stores it when editing ends, so what is on screen is given the chance to be stored."""
+    if running('Reminders'):
+        try: osa('tell application "Reminders" to quit')
+        except Exception: pass
+        time.sleep(1.5)
+
+def documents(app): return [n for n in osa(f'set o to ""\ntell application "{app}"\nrepeat with d in documents\nset o to o & (name of d) & linefeed\nend repeat\nend tell\nreturn o').split('\n') if n]
+
 def running(app): return osa(f'return (application "{app}" is running) as text') == 'true'
 
 # ---- Settings a task may be about. All are read before a task and put back after it.
@@ -31,7 +48,7 @@ SETTINGS = {
              lambda v: osa(f'tell application "System Events" to set dark mode of appearance preferences to {v}')),
     'volume': (lambda: osa('return (output volume of (get volume settings)) as text'), lambda v: v == 'missing value' or osa(f'set volume output volume {int(v)}')),
     'muted': (lambda: osa('return (output muted of (get volume settings)) as text'), lambda v: v == 'missing value' or osa(f'set volume output muted {v}')),
-    'dock_autohide': _dock('autohide'), 'dock_magnification': _dock('magnification'), 'dock_edge': _dock('screen edge'),
+    'dock_autohide': _dock('autohide'), 'dock_magnification': _dock('magnification'), 'dock_edge': _dock('screen edge'), 'dock_swell': _dock('magnification size'),
 }
 AUTO = 'AppleInterfaceStyleSwitchesAutomatically'  # Light by day, dark by night. Choosing either turns it off
 def _auto(): return subprocess.run(['defaults', 'read', '-g', AUTO], capture_output=True, text=True).stdout.strip() == '1'
@@ -141,11 +158,14 @@ class Box:
         """Opens a file, or the folder itself, in front"""
         if app and app not in APPS: raise Unsafe('app ' + app)
         if not self.quiet: subprocess.run(['open', *(['-a', app] if app else []), self._at(name)], check=True); time.sleep(1.2)
+        if not self.quiet:
+            if app or os.path.isdir(self._at(name)): front(app or 'Finder')
+            elif ahead() == 'Finder': subprocess.run(['open', self._at(name)], check=True); time.sleep(1)
     def browse(self, name='index'):
-        if not self.quiet: osa('on run a\ntell application "Safari"\nactivate\nmake new document with properties {URL:item 1 of a}\nend tell\nend run', self.url(name)); time.sleep(2)
+        if not self.quiet: osa('on run a\ntell application "Safari"\nactivate\nmake new document with properties {URL:item 1 of a}\nend tell\nend run', self.url(name)); time.sleep(1.5); front('Safari'); time.sleep(.5)
     def launch(self, app):
         if app not in APPS: raise Unsafe('app ' + app)
-        if not self.quiet: subprocess.run(['open', '-a', app], check=True); time.sleep(1.2)
+        if not self.quiet: subprocess.run(['open', '-a', app], check=True); time.sleep(1.2); front(app)
     def screen(self): self._loud(); return screen()
     def windows(self, app): return [w for w in self.screen()['windows'] if w['app'] == app]
     def script(self, text, *args):
@@ -161,7 +181,7 @@ class Box:
         self._loud()
         i = osa('on run a\ntell application "Notes" to return id of (make new note at default folder of default account with properties {body:item 1 of a})\nend run', f'<div><b>{title}</b></div>' + ''.join(f'<div>{l}</div>' for l in lines)); self._notes.append((i, title)); return i
     def note_text(self, title):
-        self._loud(); return osa('on run a\ntell application "Notes"\nrepeat with n in (get every note of default account whose name is (item 1 of a))\nset f to ""\ntry\nset f to name of container of n\nend try\nif f is not "Recently Deleted" then return plaintext of n\nend repeat\nreturn ""\nend tell\nend run', title)
+        self._loud(); return osa('on run a\ntell application "Notes"\nrepeat with i in (get id of (every note of default account whose name is (item 1 of a)))\nset f to "Recently Deleted"\ntry\nset c to container of note id i\nset f to name of c\nend try\nif f is not "Recently Deleted" then return plaintext of note id i\nend repeat\nreturn ""\nend tell\nend run', title)
     def expect_note(self, title): self._notes.append((None, title))  # One Skylight is asked to make, so it can be cleared away
     def reminders(self, name, items):
         """A list of its own. items: names"""
@@ -192,7 +212,10 @@ class Box:
     def _begin(self):
         if os.path.exists(self.root): raise Unsafe('there is already something called that on the desktop')
         self._began = True; os.makedirs(self.root); open(os.path.join(self.root, MARK), 'w').close()
-        if not self.quiet: self._was = settings(); self._ran = {a: running(a) for a in APPS}
+        if not self.quiet:
+            self._was = settings(); self._ran = {a: running(a) for a in APPS}
+            screen(); subprocess.run([HERE + '/screen', '--clear'], timeout=15); time.sleep(.6)   # What the last task left in front is none of this one's business
+            self._docs = {a: documents(a) for a in ('TextEdit', 'Preview') if self._ran[a]}
     def _end(self):
         if not self._began: return []   # Whatever is there isn't ours
         bad = []
@@ -202,10 +225,12 @@ class Box:
         if not self.quiet:
             for app, prop in (('TextEdit', 'path'), ('Preview', 'path')):
                 if running(app): go(app, lambda: osa(f'on run a\ntell application "{app}"\nrepeat with i from (count documents) to 1 by -1\ntry\nif ({prop} of document i) starts with (item 1 of a) then close document i saving no\nend try\nend repeat\nend tell\nend run', self.root))
+            for app, had in getattr(self, '_docs', {}).items():   # New ones saved elsewhere, or not at all
+                if running(app): go(app, lambda: osa(f'on run a\ntell application "{app}"\nrepeat with i from (count documents) to 1 by -1\ntry\nif a does not contain (name of document i) then close document i saving no\nend try\nend repeat\nend tell\nend run', *had))
             if running('Safari'): go('Safari', lambda: osa('on run a\ntell application "Safari"\nrepeat with w in (get windows)\ntry\nrepeat with i from (count tabs of w) to 1 by -1\nif (URL of tab i of w) starts with (item 1 of a) then close tab i of w\nend repeat\nend try\nend repeat\nend tell\nend run', web()))
             go('Finder', lambda: osa('on run a\ntell application "Finder"\nrepeat with i from (count Finder windows) to 1 by -1\ntry\nif (POSIX path of ((target of Finder window i) as alias)) starts with (item 1 of a) then close Finder window i\nend try\nend repeat\nend tell\nend run', self.root))
             for i, t in self._notes:
-                go('Notes', lambda: osa('on run a\ntell application "Notes"\nrepeat with x in (get id of (every note of default account whose name is (item 1 of a)))\ntry\nif name of container of note id x is not "Recently Deleted" then delete note id x\nend try\nend repeat\nif item 2 of a is not "" then\ntry\ndelete note id (item 2 of a)\nend try\nend if\nend tell\nend run', t, i or ''))
+                go('Notes', lambda: osa('on run a\ntell application "Notes"\nrepeat with x in (get id of (every note of default account whose name is (item 1 of a)))\ntry\nset c to container of note id x\nif name of c is not "Recently Deleted" then delete note id x\nend try\nend repeat\nif item 2 of a is not "" then\ntry\ndelete note id (item 2 of a)\nend try\nend if\nend tell\nend run', t, i or ''))
             for l in self._lists: go('Reminders', lambda: osa('on run a\ntell application "Reminders" to delete list (item 1 of a)\nend run', l))
             for t, d in self._events:   # By exact title, any day ahead: the wrong month may have been used
                 go('Calendar', lambda: osa(self._when + 'tell application "Calendar"\nrepeat with c in (calendars whose writable is true)\nrepeat with e in (get events of c whose summary is (item 1 of a) and start date > (current date))\ndelete e\nend repeat\nend repeat\nend tell\nend run', t, d.year, d.month, d.day, 0, 0, limit=60))
@@ -220,13 +245,15 @@ class Box:
 def belongings():
     """Names of what is in the places a mistake could leave something, to compare before and after a run"""
     out = {}
-    for d in ('Desktop', 'Documents', 'Downloads'):
+    for d in ('Desktop', 'Documents', 'Downloads', 'Library/Mobile Documents/com~apple~TextEdit/Documents'):   # The last is where TextEdit saves by itself
         try: out[d] = sorted(os.listdir(os.path.expanduser('~/' + d)))
         except OSError: out[d] = None
     each = 'set o to ""\ntell application "%s"\nrepeat with x in (get %s)\nset o to o & x & linefeed\nend repeat\nend tell\nreturn o'
-    for k, app, what in (('notes', 'Notes', 'name of every note of default account'), ('reminders', 'Reminders', 'name of (every reminder whose completed is false)'),
+    for k, app, what in (('notes', 'Notes', None), ('reminders', 'Reminders', 'name of (every reminder whose completed is false)'),
                          ('events', 'Calendar', None)):
-        t = each % (app, what) if what else 'set o to ""\ntell application "Calendar"\nrepeat with c in (calendars whose writable is true)\nrepeat with x in (get summary of (events of c whose start date > (current date)))\nset o to o & x & linefeed\nend repeat\nend repeat\nend tell\nreturn o'
+        if app == 'Notes':   # Not the ones already thrown away
+            t = 'set o to ""\ntell application "Notes"\nrepeat with f in (get folders of default account)\nif name of f is not "Recently Deleted" then\nrepeat with x in (get name of notes of f)\nset o to o & x & linefeed\nend repeat\nend if\nend repeat\nend tell\nreturn o'
+        else: t = each % (app, what) if what else 'set o to ""\ntell application "Calendar"\nrepeat with c in (calendars whose writable is true)\nrepeat with x in (get summary of (events of c whose start date > (current date)))\nset o to o & x & linefeed\nend repeat\nend repeat\nend tell\nreturn o'
         try: out[k] = sorted(osa(t, limit=120).split('\n'))
         except Exception: out[k] = None   # Too slow or not allowed: said so in the report
     return out

@@ -520,9 +520,10 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
     private func think(_ task: String, about l: Look, picture: Shot?, close: (jpeg: Data, area: CGRect)? = nil, into feed: Feed) {
         var m = model(stuck: stuck)
         if close != nil { m.patience = 900 }  // Reading a picture takes words
-        let turns = turns, history = history, notes = pages.recall(besides: Pages.lines(l.controls))
+        let turns = turns, history = history, notes = pages.recall(besides: Pages.lines(l.controls)), world = world
         feed.start { [m] each in
-            try await m.next(task: task, earlier: turns, steps: history, window: l.said, windows: l.names, minimized: l.minimized, controls: l.controls, commands: l.commands, notes: notes, jpeg: picture?.jpeg, close: close?.jpeg, closer: { x, y in
+            let named = await world.named(in: task), notes = named.isEmpty ? notes : ["Files and folders the Task calls by name, as they were when it began. The numbers work with the files tools:\n" + named] + notes
+            return try await m.next(task: task, earlier: turns, steps: history, window: l.said, windows: l.names, minimized: l.minimized, controls: l.controls, commands: l.commands, notes: notes, jpeg: picture?.jpeg, close: close?.jpeg, closer: { x, y in
                 if let close, close.area.insetBy(dx: -120, dy: -120).contains(CGPoint(x: x, y: y)) { return close }  // Sharpest, and guesses at small things are often off
                 return picture?.closer(x, y)
             }, each: each)
@@ -679,10 +680,10 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
 
     /// The screen at one moment.
     private struct Look {
-        var names: [String], controls: [Control], minimized: [String] = [], commands: [String] = [], picture: Task<Shot, Error>? = nil, typist: String? = nil, pageless = false, drawn = false
+        var names: [String], controls: [Control], minimized: [String] = [], commands: [String] = [], picture: Task<Shot, Error>? = nil, typist: String? = nil, pageless = false, drawn = false, file: String? = nil
         var front: String { names.first ?? "none" }
         /// For the model: keys don't always go to the window in front.
-        var said: String { front + (typist.map { ". Keys go to \($0), which has no window in front" } ?? "") }
+        var said: String { front + (file.map { " (a file saved at \($0))" } ?? "") + (typist.map { ". Keys go to \($0), which has no window in front" } ?? "") }
         var named: Bool { !pageless && !drawn && controls.filter { $0.role != "text" }.count >= 5 }
         /// What can be read, to tell whether anything changed. Empty when the window names nothing.
         var state: String { controls.isEmpty ? "" : (names + controls.map { "\($0.role)|\($0.label)|\($0.value)|\($0.frame.integral)" }).joined(separator: "\n") }
@@ -701,7 +702,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         let names = world.names(at: nil)
         let typist = world.typist()
         let controls = await contents(of: names.first ?? "none")
-        return Look(names: names, controls: controls, typist: typist, pageless: world.pageless)
+        return Look(names: names, controls: controls, typist: typist, pageless: world.pageless, file: world.frontFile)
     }
 
     private func look() async throws -> Look {
@@ -939,7 +940,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
                 if a.action != .wait, !ready { worked = !unseen }
                 if same, confirmed, a.action == .window {
                     history[history.count - 1] += ". The window is how it should be, so don't do this again"
-                    if steps.dropLast().last?.action.resembles(a) == true, i == 0, try await feed.step(1) == nil { return (true, true, next, Ending(text: "\(a.target.components(separatedBy: " “").first ?? a.target) is how you wanted it.", finished: true)) }
+                    if steps.dropLast().last?.action.resembles(a) == true, i == 0, steps.allSatisfy({ [.window, .open_app].contains($0.action.action) }), try await feed.step(1) == nil { return (true, true, next, Ending(text: "\(a.target.components(separatedBy: " “").first ?? a.target) is how you wanted it.", finished: true)) }
                 }
                 if [.type, .fill].contains(a.action) {
                     let text = Reach.loose(a.text ?? "")
@@ -1206,6 +1207,10 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
             history.append("The page was still loading, so look at what is there now")
             return nil
         }
+        if await world.putAway() {
+            history.append("Closed the small panel that was changed, as the app may only keep the change then. Look at whether it did")
+            return nil
+        }
         // A result worked out before the steps ran may not be what the screen says.
         let numbers = say.map { !$0.contains(where: \.isNumber) || grounded($0, in: now) } ?? true
         // Every step visibly did something, or this follows a fresh look after steps that did, or it answers a question with what is there to read.
@@ -1236,7 +1241,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         checking = true
         defer { checking = false }
         let shot = plan.steps.isEmpty ? try await old.picture!.value : try await world.capture(width: width)
-        let v = try await Model(effort: "low").check(task: task, earlier: turns, steps: history, claim: say ?? "Nothing is left to do.", controls: now.controls,
+        let v = try await Model(effort: "low").check(task: task, earlier: turns, steps: history, claim: say ?? "Nothing is left to do.", window: now.said, controls: now.controls,
                                                      start: (first ?? shot).jpeg, before: ((plan.steps.isEmpty ? previous : before) ?? shot).jpeg, now: shot.jpeg)
         try await hush()
         status = latest

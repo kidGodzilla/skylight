@@ -79,7 +79,7 @@ import AppKit
         if let i = args.firstIndex(of: "real") { return await real(args[(i + 1)...].prefix { !$0.hasPrefix("--") }.map { $0 }) }
         if only == ["hearing"] { return await hearing() }
         if only == ["aim"] { return await aiming() }
-        if only == ["rules"] { rules(); await pasteRules(); return await askRules() }
+        if only == ["rules"] { rules(); placeRules(); await pasteRules(); return await askRules() }
         if only == ["ask"] { return await ask(args) }
         if args.contains("away") { return await away((option("away") ?? "--").hasPrefix("--") ? [] : option("away")!.split(separator: ",").map(String.init), idle: Double(option("--idle") ?? "") ?? 120, effort: option("--effort") ?? "low") }
         if only == ["windows"] { return await windows(args) }

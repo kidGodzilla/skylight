@@ -13,6 +13,7 @@ def make(r):
     if also and r.random() < .3: say = [f'Put the Dock {WHERE[e1]}.', more.strip().replace('And ', 'Now ', 1)]
     def setup(b):
         for k, v in start.items(): b.set(k, v)
+        b.set('dock_swell', '0.6')   # At its smallest it already counts as off
         if r.random() < .3: b.launch('System Settings')
     def check(b):
         got = {k: b.setting(k) for k in want}

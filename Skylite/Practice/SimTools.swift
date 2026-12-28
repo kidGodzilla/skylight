@@ -64,6 +64,7 @@ import AVFoundation
         case .calendar_delete: let n = try name(a); events.removeAll { $0.title == n }; return "deleted \(n)"
         case .reminders_list: return reminders.map { r in "[\(number(.reminder(r.title)))] \(r.title)\(r.due.map { ", due \(When.day($0))" } ?? "")" }.joined(separator: "\n")
         case .reminders_add:
+            if let want = a.to, !want.isEmpty, want.lowercased() != "reminders" { throw ModelError("no reminders list is called “\(want)”. The lists are: Reminders") }
             reminders.append((text, When.parse(a.from)?.date))
             return "added \(text)\(reminders.last!.due.map { ", due \(When.say($0))" } ?? "")"
         case .reminders_done: let n = try name(a); reminders.removeAll { $0.title == n }; done.append(n); return "ticked off \(n)"
@@ -377,6 +378,10 @@ extension Practice {
         check("no slashes in names", await go(.files_rename, "../x", lease)) { $0.contains("isn't allowed") }
         check("moves", await go(.files_move, "~/Documents/Taxes", lease)) { $0.hasSuffix("Documents/Taxes/lease 2026.txt") }
         check("follows it there", await go(.files_read, nil, lease)) { $0.contains("zebrafinch") }
+        check("makes the folder it moves into", await go(.files_move, "Documents/Taxes/Leases", lease)) { $0.hasPrefix("made that folder") && $0.hasSuffix("Taxes/Leases/lease 2026.txt") }
+        check("finds a folder named without where it is", await go(.files_move, "Taxes", lease)) { $0.hasSuffix("Documents/Taxes/lease 2026.txt") }
+        check("a new one goes beside the file", await go(.files_move, "Old ones", lease)) { $0.hasPrefix("made that folder") && $0.hasSuffix("Documents/Taxes/Old ones/lease 2026.txt") }
+        check("but not a tree of them", await go(.files_move, "Documents/Nope/Leases", lease)) { $0.contains("there is no folder") }
         check("not outside home", await go(.files_move, "/private/tmp", lease)) { $0.contains("off limits") }
         check("not by ..", await go(.files_move, "Documents/../../", lease)) { $0.contains("off limits") }
         check("not through a link", await go(.files_move, "Documents/out", lease)) { $0.contains("off limits") }

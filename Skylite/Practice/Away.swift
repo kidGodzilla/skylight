@@ -11,6 +11,9 @@ import AppKit
 
     var now: Date { mac.now }
     var demo: Bool { false }
+    var frontFile: String? { mac.frontFile }
+    func putAway() async -> Bool { await mac.putAway() }
+    func named(in said: String) async -> String { await mac.named(in: said) }
     func prepare() async throws { try await mac.prepare() }
     func prompt() -> String? { mac.prompt() }
     func typist() -> String? { mac.typist() }

@@ -44,6 +44,8 @@ enum AX {
         var p = CGPoint.zero, s = CGSize.zero
         guard let pv = a[kAXPositionAttribute] as CFTypeRef?, CFGetTypeID(pv) == AXValueGetTypeID(), AXValueGetValue(pv as! AXValue, .cgPoint, &p),
               let sv = a[kAXSizeAttribute] as CFTypeRef?, CFGetTypeID(sv) == AXValueGetTypeID(), AXValueGetValue(sv as! AXValue, .cgSize, &s) else { return nil }
+        // Some apps report places that don't exist: the Appearance settings have a button at infinity
+        guard [p.x, p.y, s.width, s.height].allSatisfy({ $0.isFinite && abs($0) < 1e9 }) else { return nil }
         return CGRect(origin: p, size: s)
     }
 
@@ -106,6 +108,18 @@ enum Labels {
     /// Walks the front window, nearest things first, for a fraction of a second at most.
     static func read(_ app: AXUIElement, in screen: CGRect, budget: Double = 0.35) -> [Control] { look(app, in: screen, budget: budget).controls }
 
+    /// Words in a row, read the way a person does: line by line, whatever order the app keeps them in. Notes puts the title last in its search results, where it got cut off.
+    struct Word {
+        var path: [Int], text: String, at: CGRect
+        static func inOrder(_ all: [Word]) -> [String] {
+            var lines: [[Word]] = []
+            for w in all.filter({ !$0.text.isEmpty }).sorted(by: { $0.at.midY != $1.at.midY ? $0.at.midY < $1.at.midY : $0.path.lexicographicallyPrecedes($1.path) }) {
+                if let f = lines.last?.first, w.at.midY - f.at.midY < 6 { lines[lines.count - 1].append(w) } else { lines.append([w]) }
+            }
+            return lines.flatMap { $0.sorted { $0.at.minX != $1.at.minX ? $0.at.minX < $1.at.minX : $0.path.lexicographicallyPrecedes($1.path) } }.map(\.text)
+        }
+    }
+
     private struct Spot {
         var e: AXUIElement, clip: CGRect, path: [Int]
         var row: Int?            // Which row it is in
@@ -133,7 +147,7 @@ enum Labels {
         queue += beside
         var usual = AX.element(window, kAXDefaultButtonAttribute)
         let title = AX.string(window, kAXTitleAttribute)
-        var out: [(c: Control, path: [Int])] = [], rows: [Int: (words: [(path: [Int], text: String)], at: Int)] = [:], texts = 0, at = 0, checks = 0
+        var out: [(c: Control, path: [Int])] = [], rows: [Int: (words: [Word], at: Int)] = [:], texts = 0, at = 0, checks = 0, held: [(at: Int, row: Int)] = []
         while at < queue.count, at < 3000, out.count < 180, Date() < end {
             let s = queue[at], n = at; at += 1
             let a = AX.all(s.e, wanted)
@@ -156,6 +170,11 @@ enum Labels {
             if let kind, let frame, frame.width > 3, frame.height > 3, a[kAXEnabledAttribute] as? Bool != false, !(s.behind && kind != "text") {
                 let secret = sub == "AXSecureTextField", isRow = kind == "row"
                 var label = own.isEmpty && sub == "AXSearchField" ? "Search" : own, value = secret ? "" : AX.text(a[kAXValueAttribute])
+                // Settings put the name of a switch in words of their own, far to its left, and say which
+                if label.isEmpty, !s.web, ["checkbox", "switch", "option", "menu button", "slider", "field"].contains(kind), let t = AX.element(s.e, kAXTitleUIElementAttribute) {
+                    let said = AX.all(t, [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute]), words = name(said).isEmpty ? AX.text(said[kAXValueAttribute]) : name(said)
+                    if words.count < 90 { label = words.trimmingCharacters(in: CharacterSet(charactersIn: ": ")) }
+                }
                 if role == "AXHeading", !own.isEmpty { value = "" }  // How deep a heading it is, which means nothing here
                 if DateBox.roles.contains(role), let v = DateBox.holds(s.e) { value = v }
                 if kind == "text" { (label, value) = label.isEmpty ? (value, "") : (label, value == label ? "" : value) }  // Some name what they show: “Total”, holding 893
@@ -163,7 +182,7 @@ enum Labels {
                 if kind == "tab" { value = value == "1" || a[kAXSelectedAttribute] as? Bool == true ? "selected" : "" }
                 if ["button", "link"].contains(kind) { value = ["", "false"].contains(AX.text(a["AXARIACurrent"])) ? "" : "selected" }
                 if isRow { value = a[kAXSelectedAttribute] as? Bool == true ? "selected" : "" }
-                if let r = s.row, kind == "text" || kind == "field", s.depth < 9 { rows[r]?.words.append((s.path, String((value.isEmpty ? label : value).prefix(80)))) }
+                if let r = s.row, kind == "text" || kind == "field", s.depth < 9 { rows[r]?.words.append(Word(path: s.path, text: String((value.isEmpty ? label : value).prefix(80)), at: frame)) }
                 let skip = kind == "text" && (s.row != nil || s.named || texts >= 60 || label.isEmpty || s.depth == 1 && label == title) || isRow && s.row != nil || kind == "menu item" && label.isEmpty
                 if !skip {
                     if kind == "text" { texts += 1 }
@@ -173,6 +192,7 @@ enum Labels {
                     c.element = s.e
                     c.own = own
                     c.web = s.web
+                    if let r = s.row, kind != "field", !label.isEmpty { held.append((out.count, r)) }
                     c.onReturn = kind != "field" && kind != "row" && (focused && kind == "button" || usual.map { CFEqual($0, s.e) } ?? false)
                     out.append((c, s.path))
                 }
@@ -207,8 +227,12 @@ enum Labels {
             }
         }
         for r in rows.values where out.indices.contains(r.at) {
-            let words = r.words.sorted { $0.path.lexicographicallyPrecedes($1.path) }.map(\.text).filter { !$0.isEmpty }
+            let words = Word.inOrder(r.words)
             if !words.isEmpty { out[r.at].c.label = words.prefix(columns).joined(separator: ", ") }
+        }
+        for h in held {   // “Edit Details” says nothing about what it would edit
+            guard let r = rows[h.row], out.indices.contains(r.at), case let row = String(out[r.at].c.label.prefix(36)), row.count > 2, !out[h.at].c.label.localizedCaseInsensitiveContains(row.prefix(12)) else { continue }
+            out[h.at].c.inside = row
         }
         found.controls = tidy(out.sorted { $0.path.lexicographicallyPrecedes($1.path) }.map(\.c))
         let names = Dictionary(grouping: found.controls.indices, by: { found.controls[$0].role + "|" + found.controls[$0].label })
@@ -353,16 +377,16 @@ enum Labels {
 
     /// The words inside a row, which rarely has a name of its own.
     private static func words(_ e: AXUIElement) -> [String] {
-        var found: [(path: [Int], text: String)] = [], queue: [(AXUIElement, [Int])] = [(e, [])], at = 0
+        var found: [Word] = [], queue: [(AXUIElement, [Int])] = [(e, [])], at = 0
         while at < queue.count, at < 60 {
             let (x, path) = queue[at]; at += 1
             let a = AX.all(x, wanted), kind = roles[a[kAXRoleAttribute] as? String ?? ""]
             if at > 1, kind == "text" || kind == "field", a[kAXSubroleAttribute] as? String != "AXSecureTextField" {
                 let own = name(a), v = AX.text(a[kAXValueAttribute]), s = v.isEmpty ? own : v
-                if !s.isEmpty { found.append((path, String(s.prefix(80)))) }
+                if !s.isEmpty { found.append(Word(path: path, text: String(s.prefix(80)), at: AX.rect(a) ?? .zero)) }
             }
             if path.count < 9 { for (i, c) in (a[kAXChildrenAttribute] as? [AXUIElement] ?? []).enumerated() { queue.append((c, path + [i])) } }
         }
-        return found.sorted { $0.path.lexicographicallyPrecedes($1.path) }.prefix(columns).map(\.text)
+        return Array(Word.inOrder(found).prefix(columns))
     }
 }

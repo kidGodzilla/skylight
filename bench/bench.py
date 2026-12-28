@@ -19,14 +19,14 @@ CATEGORIES = ['files', 'documents', 'notes', 'reminders-calendar', 'windows', 'w
 def opt(n, d=None): return sys.argv[sys.argv.index(n) + 1] if n in sys.argv else d
 def families(which):
     out = {}
-    for p in sorted(glob.glob(f'{HERE}/{which}/*.py')):
+    for p in sorted(glob.glob(f'{HERE}/.{which}/*.py')):
         name = os.path.basename(p)[:-3]
         if bad := kit.lint(p): sys.exit(f'{which}/{name}: not allowed: ' + '; '.join(bad[:5]))
         s = importlib.util.spec_from_file_location('family_' + name.replace('-', '_'), p); m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
         if m.CATEGORY not in CATEGORIES: sys.exit(f'{name}: no category {m.CATEGORY}')
         out[name] = m
     if '--no-calendar' in sys.argv:   # Someone else may see the calendar, so nothing goes in it
-        for n in [n for n in out if re.search(r'calendar|\bevents?\b', open(f'{HERE}/{which}/{n}.py').read().replace('reminders-calendar', ''), re.I)]: del out[n]
+        for n in [n for n in out if re.search(r'calendar|\bevents?\b', open(f'{HERE}/.{which}/{n}.py').read().replace('reminders-calendar', ''), re.I)]: del out[n]
     only = set((opt('--only') or '').split(',')) - {''}
     return {k: v for k, v in out.items() if not only or k in only}
 def made(m, name, seed): return m.make(random.Random(f'{name}/{seed}'))
@@ -105,6 +105,7 @@ def one(name, m, seed, pack, app, out):
         b.answer = ends[-1][3].strip(); b.outcome = 'asked' if re.search(r'^\? ', log, re.M) else 'done' if ends[-1][0] == 'done' else 'not done'
         if b.outcome == 'asked': b.answer = re.findall(r'^\? (.*)$', log, re.M)[-1]
         time.sleep(1.5)
+        kit.settle()
         try: wrong = t.check(b)
         except kit.Unsafe: raise
         except Exception as e: wrong = f'check could not read it: {type(e).__name__} {str(e)[:150]}'
@@ -119,7 +120,7 @@ def one(name, m, seed, pack, app, out):
 def go(which):
     """The whole session, for a Mac nobody is using: each task's own solution first, then Skylight on those that work."""
     import collections
-    seed = opt('--seed'); d = f'{HERE}/{which}/runs/{seed}' if which == 'sealed' else f'{HERE}/runs/{which}-{seed}'; os.makedirs(d, exist_ok=True)
+    seed = opt('--seed'); d = f'{HERE}/.{which}/runs/{seed}' if which == 'sealed' else f'{HERE}/.runs/{which}-{seed}'; os.makedirs(d, exist_ok=True)
     if open_already(): sys.exit('Skylight is open. Quit it first: two would fight over the mouse.')
     print('waiting for the Mac to be free', flush=True); wait(float(opt('--idle', '120')))
     was, now, fam = kit.settings(), kit.belongings(), families(which); proved = f'{d}/proved.txt'
@@ -160,7 +161,7 @@ def wait(need):
 
 def run(which):
     seed, packs, app = int(opt('--seed')), opt('--packs', '4bpw,2.25bpw').split(','), opt('--app', '/Applications/Skylight.app')
-    out = f'{HERE}/{which}/runs/{seed}' if which == 'sealed' else f'{HERE}/runs/{which}-{seed}'; os.makedirs(out, exist_ok=True)
+    out = f'{HERE}/.{which}/runs/{seed}' if which == 'sealed' else f'{HERE}/.runs/{which}-{seed}'; os.makedirs(out, exist_ok=True)
     if open_already(): sys.exit('Skylight is open. Quit it first: two would fight over the mouse.')
     fam = families(which); order = list(fam); random.Random(seed).shuffle(order); need = float(opt('--idle', '120')); n = 0
     for k, name in enumerate(order):
@@ -180,7 +181,7 @@ def run(which):
     report(which)
 
 def report(which):
-    seed = opt('--seed'); out = f'{HERE}/{which}/runs/{seed}' if which == 'sealed' else f'{HERE}/runs/{which}-{seed}'
+    seed = opt('--seed'); out = f'{HERE}/.{which}/runs/{seed}' if which == 'sealed' else f'{HERE}/.runs/{which}-{seed}'
     rs = [json.load(open(p)) for p in glob.glob(out + '/*.json')]; packs = sorted({r['pack'] for r in rs}, reverse=True)
     good = lambda x: [r for r in x if r['result'] in ('pass', 'fail')]
     for pack in packs:
@@ -199,5 +200,5 @@ if __name__ == '__main__':
     elif cmd == 'compile': compiles(which)
     elif cmd == 'run': run(which)
     elif cmd == 'report': report(which)
-    elif cmd == 'burn': os.rename(f'{HERE}/sealed/{sys.argv[2]}.py', f'{HERE}/practice/{sys.argv[2]}.py'); print('now practice')
+    elif cmd == 'burn': os.rename(f'{HERE}/.sealed/{sys.argv[2]}.py', f'{HERE}/.practice/{sys.argv[2]}.py'); print('now practice')
     else: print(__doc__)

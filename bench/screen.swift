@@ -9,6 +9,12 @@ if CommandLine.arguments.contains("--draws") {
     print(on); exit(0)
 }
 // The state of the screen as JSON: whether split screen was left open, and every ordinary window showing.
+// --clear: hides every app, as if someone had tidied up. Nothing is closed.
+if CommandLine.arguments.contains("--clear") {
+    for a in NSWorkspace.shared.runningApplications where a.activationPolicy == .regular && a.bundleIdentifier != "com.apple.finder" { a.hide() }
+    NSWorkspace.shared.runningApplications.first { $0.bundleIdentifier == "com.apple.finder" }?.activate()
+    exit(0)
+}
 let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
 var split = false, windows: [[String: Any]] = []
 for w in list {

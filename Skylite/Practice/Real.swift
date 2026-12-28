@@ -9,7 +9,16 @@ import AppKit
     var demo: Bool { mac.demo }
     var pageless: Bool { mac.pageless }
     var frontFrame: CGRect? { mac.frontFrame }
+    var frontFile: String? { mac.frontFile }
     func seek(_ said: String) { mac.seek(said) }
+    func typist() -> String? { mac.typist() }
+    func putAway() async -> Bool { let did = await mac.putAway(); if did { print("\(t) closed the panel it changed") }; return did }
+    private var told = ""
+    func named(in said: String) async -> String {
+        let began = Date(), s = await mac.named(in: said)
+        if told != said { told = said; print("\(t) named in \(Int(Date().timeIntervalSince(began) * 1000)) ms: \(s.isEmpty ? "nothing" : s)") }
+        return s
+    }
     func prepare() async throws { try await mac.prepare() }
     func prompt() -> String? { mac.prompt() }
     func drew(_ ink: [Ink]) { print("\(t) drew " + ink.map(\.summary).joined(separator: "; ")) }

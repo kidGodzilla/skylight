@@ -41,6 +41,11 @@ enum Desk {
         let same = items.filter { want.contains(plain($0.app)) || (!want.isEmpty && plain($0.app).contains(want)) }
         let titled = items.filter { !$0.title.isEmpty && (want.contains(plain($0.title)) || (want.count > 3 && plain($0.title).contains(want))) }
         let both = titled.filter { t in same.contains { CFEqual($0.element, t.element) } }
+        // Another window of the same app is not the one that was named, and may be about to be closed
+        if both.isEmpty, titled.isEmpty, let r = target.range(of: #"[“"].+[”"]"#, options: .regularExpression), case let q = plain(String(target[r])), !q.isEmpty {
+            let some = (same.isEmpty ? items : same).filter { let t = plain($0.title); return !t.isEmpty && q.count > 2 && (t.contains(q) || q.contains(t)) }
+            return some.first { $0.minimized == restoring } ?? some.first
+        }
         for group in [both, same, titled] {
             if let hit = group.first(where: { $0.minimized == restoring }) ?? group.first { return hit }
         }
@@ -52,7 +57,8 @@ enum Desk {
     /// Does it, then checks with macOS that it happened.
     static func perform(_ verb: String, on target: String) async throws -> String? {
         let verb = verb.lowercased().trimmingCharacters(in: .whitespaces)
-        guard let w = find(target, in: await items(), restoring: verb == "restore") else { throw ModelError("no window called “\(target)”") }
+        let all = await items()
+        guard let w = find(target, in: all, restoring: verb == "restore") else { throw ModelError("no window is called \(target) now. The windows are: \(all.prefix(12).map(\.name).joined(separator: "; "))") }
         return try await perform(verb, on: w)
     }
 
