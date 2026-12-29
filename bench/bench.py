@@ -28,6 +28,7 @@ def families(which):
     if '--no-calendar' in sys.argv:   # Someone else may see the calendar, so nothing goes in it
         for n in [n for n in out if re.search(r'calendar|\bevents?\b', open(f'{HERE}/.{which}/{n}.py').read().replace('reminders-calendar', ''), re.I)]: del out[n]
     only = set((opt('--only') or '').split(',')) - {''}
+    if c := set((opt('--category') or '').split(',')) - {''}: out = {k: v for k, v in out.items() if v.CATEGORY in c}
     return {k: v for k, v in out.items() if not only or k in only}
 def made(m, name, seed): return m.make(random.Random(f'{name}/{seed}'))
 
