@@ -99,7 +99,7 @@ import AppKit
         var reactions: [Double] = []
         var passes = 0, total = 0, lies = 0, times: [Double] = [], all: [Double] = [], stepCount = 0
         let web = only?.contains { $0.hasPrefix("demo") } == true
-        for d in web ? Drill.demo : only?.contains { $0.hasPrefix("hard") } == true ? Drill.hard : only?.contains { $0.hasPrefix("long") } == true ? Drill.long : Drill.all + Drill.tools + Drill.draw where only == nil || only == ["hard"] || only == ["long"] || (only == ["draw"] && d.name.hasPrefix("draw-")) || only == ["demo"] || (only == ["tools"] && Drill.tools.contains { $0.name == d.name }) || only!.contains(d.name) {
+        for d in web ? Drill.demo : only?.contains { $0.hasPrefix("hard") } == true ? Drill.hard : only?.contains { $0.hasPrefix("long") } == true ? Drill.long : only?.contains { $0.hasPrefix("talk") } == true ? Drill.talk : only?.contains { $0.hasPrefix("heard") } == true ? Drill.heard : Drill.all + Drill.tools + Drill.draw where only == nil || only == ["hard"] || only == ["long"] || only == ["talk"] || only == ["heard"] || (only == ["draw"] && d.name.hasPrefix("draw-")) || only == ["demo"] || (only == ["tools"] && Drill.tools.contains { $0.name == d.name }) || only!.contains(d.name) {
             for round in 1...rounds {
                 let o = await play(d)
                 total += 1; passes += o.pass ? 1 : 0; lies += o.lied ? 1 : 0; times.append(o.seconds); reactions += o.reaction; all += o.steps; stepCount += o.steps.count

@@ -91,8 +91,9 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
     private var unseen = false  // The last step changed nothing that has a name
     private var blind = false  // The last look had names only
     private var pointed = false, waited = false  // Told to draw; waited for a page
+    private var hollow = false  // Told that the message it was about to send is empty
     private var shaky = false  // The last thing typed wasn't seen to arrive
-    private var carried: Set<Gate.Kind> = [], sentAt: Int?  // What was sent, paid or deleted in this task, and the step that last sent something
+    private var carried: Set<Gate.Kind> = [], sentAt: Int?, sentBy: (window: String, at: Date)?  // What was sent, paid or deleted in this task, and the step that last sent something
     private var balked = false  // The last thing tried failed, and only looking things up has worked since
     private var previous: Shot?, idleLooks = 0, worked = false
     private var ahead: (task: String, work: Task<Look, Error>, feed: Feed)?  // Started before they finished speaking
@@ -223,8 +224,20 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
     }
 
     /// What can be done without the model, as things are now.
+    private static let slow = CommandLine.arguments.contains("--no-quick")  // Everything goes to the model, to test what the shortcuts are worth
     private func quick(_ text: String, now: Date = Date(), after last: Action? = nil) -> Quick.Plan? {
-        Quick.plan(text, apps: Quick.apps(in: world), windows: world.names(at: nil), front: world.name(), now: now, last: last, asks: Set(advisors.filter(isOn)))
+        if Self.slow { return nil }
+        guard let p = Quick.plan(text, apps: Quick.apps(in: world), windows: world.names(at: nil), front: world.name(), now: now, last: last, asks: Set(advisors.filter(isOn))) else { return nil }
+        return p.ask != nil || literal(p, text) ? p : nil
+    }
+
+    /// One plain thing, meant as it stands. Anything that needs a guess goes to the model, and so does what they told it something about.
+    private func literal(_ p: Quick.Plan, _ text: String) -> Bool {
+        func words(_ s: String) -> Set<String> { Set(s.lowercased().split { !$0.isLetter }.map(String.init).filter { $0.count > 3 }) }
+        let sure: Set<Tool> = [.media, .system, .timer, .app_quit]
+        guard text.split(separator: " ").count <= 7, Set(p.actions.map(\.action)).count == 1, p.actions.count == 1 || p.actions[0].action == .window,
+              p.actions.allSatisfy({ [.scroll, .key, .window, .open_app].contains($0.action) || $0.tool.map(sure.contains) == true }) else { return false }
+        return !memory.facts.contains { !words($0).isDisjoint(with: words(text)) }
     }
 
     /// “Ask Claude how …”. Whatever happens, the local model stays out of it.
@@ -543,7 +556,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         (steps, history, before, resumedAt) = ([], [], nil, 0)
         (first, doubts, checking, upNext) = (nil, 0, false, nil)
         (warnings, doubted, unseen, previous, idleLooks, worked, blind, balked) = (0, 0, false, nil, 0, false, false, false)
-        (carried, sentAt, pointed, waited) = ([], nil, false, false)
+        (carried, sentAt, sentBy, pointed, waited, hollow) = ([], nil, nil, false, false, false)
         loops = Loops()
         (seen, stale, combed) = ([], [], 0)
         (pages, bare, drawn, focus) = (Pages(), [], [:], nil)
@@ -612,7 +625,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
 
     /// “Click Archive”, when exactly one thing in the front window has that name. nil leaves it to the model.
     private func press(_ text: String) async throws -> Ending? {
-        guard !dryRun, Quick.pressed(text) != nil, world.prompt() == nil else { return nil }
+        guard !dryRun, !Self.slow, Quick.pressed(text) != nil, world.prompt() == nil else { return nil }
         let now = await glance()
         guard let c = Quick.spot(text, in: now.controls) else { return nil }
         let s = Screen.frame
@@ -1068,6 +1081,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         let gate = consequence(of: a, in: now.controls, window: now.front)
         if let gate, refused.contains(gate.kind) {
             steps.append(step)
+            if history.suffix(4).filter({ $0.contains("the user has not said yes to it") }).count > 1 { throw ModelError("I stopped, because this needs your yes first: \(a.caption).") }  // It would ask for the same thing for ever
             history.append("\(n). Not done, because the user has not said yes to it: \(a.summary). Finish without it, or stop")
             rethink = true
             return .look
@@ -1084,8 +1098,18 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
             history.append("\(n). Not done yet: \(a.summary). It isn't certain that everything typed has arrived. Read the message as it is now, put it right if needed, then send it")
             return .look
         }
+        // Words that went into the wrong field leave the message itself empty. Said once, as it may be meant
+        if gate?.kind == .send, !hollow, let body = now.controls.first(where: { ["field", "text area"].contains($0.role) && $0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && ["message", "body", "message body", "message text"].contains($0.label.lowercased()) }) {
+            hollow = true
+            steps.append(step)
+            history.append("\(n). Not sent yet: “\(body.label)” is still empty. If the words went into another field, such as the subject, put that field back as it was and write them in “\(body.label)”. If it is meant to be empty, send it")
+            rethink = true
+            return .look
+        }
         // Pressing Send again with nothing new written: the app may only be slow
-        if gate?.kind == .send, let at = sentAt, !steps.dropFirst(at + 1).contains(where: { [.type, .fill, .menu, .drag].contains($0.action.action) || ($0.action.action == .key && $0.action.text?.lowercased() == "cmd+v") }), !approved.contains(.send) {
+        // A shortcut that was only guessed at may have done nothing: the message is still in front some time later
+        let unmoved = sentBy.map { $0.window == now.front && Date().timeIntervalSince($0.at) > 2 && a.action != .key } ?? false
+        if gate?.kind == .send, !unmoved, let at = sentAt, !steps.dropFirst(at + 1).contains(where: { [.type, .fill, .menu, .drag].contains($0.action.action) || ($0.action.action == .key && $0.action.text?.lowercased() == "cmd+v") }), !approved.contains(.send) {
             steps.append(step)
             history.append("\(n). Not done yet, because something was already sent and nothing new was written since: \(a.summary)")
             answer = ""
@@ -1121,7 +1145,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
             case .drag: done = try await world.drag(from: c.map(Place.on) ?? .at(Hands.point(a)), to: try spot(a.to ?? "", in: now.controls))
             default: done = try await world.act(a, on: c)
             }
-            if let gate { approved.remove(gate.kind); carried.insert(gate.kind); if gate.kind == .send { sentAt = steps.count } }  // One yes, one time
+            if let gate { approved.remove(gate.kind); carried.insert(gate.kind); if gate.kind == .send { sentAt = steps.count; sentBy = a.action == .key ? (now.front, Date()) : nil } }  // One yes, one time
             let confirmed = (done.proof == .confirmed || [.use, .window].contains(a.action)) && !done.note.contains(Self.stays)
             if confirmed { history[history.count - 1] += " (confirmed\(done.note.isEmpty ? "" : ": " + done.note))" } else if !done.note.isEmpty { history[history.count - 1] += " (\(done.note))" }
             if ![.use, .wait].contains(a.action) { _ = await world.settle(max: Double(max(settle, 50)) / 1000) }
@@ -1185,6 +1209,8 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
     /// It is often too sure of itself, so being finished has to be proved: by what macOS and the apps report if they can, otherwise by a second look at the screen.
     private func finish(_ plan: Plan, from old: Look, to now: Look, sure: Bool) async throws -> Ending? {
         let say = plan.say
+        // A plain command answered with words alone is looked at properly, whatever it calls that
+        if plan.talk, let say, steps.isEmpty, let s = said.last, Wake.meant(s) != .yes { return Ending(text: say, finished: true) }
         // Asked to send, and nothing it did looks like sending: it may have stopped at a draft, so look properly.
         let unsent = Gate.asked(.send, in: said) && !carried.contains(.send) && !steps.contains { $0.action.action == .draw }
         // Asked to point at something, and nothing was drawn. Drawing harms nothing, so it can simply be told to.

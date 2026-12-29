@@ -78,7 +78,7 @@ Skylight.app/Contents/MacOS/Skylight --practice demo       # Needs demo/serve.sh
 Skylight.app/Contents/MacOS/Skylight --practice rules      # When it must ask, wake and sleep. Needs no model
 ```
 
-These need a sushi server running, or `--own-engine`. Latest, on 0.1.12: 72 of 73 typed, 73 of 73 as if spoken (`--spoken`), hard 17 of 18, long 5 of 5, windows 19 of 19. On 0.1.7: hearing 48 of 50. On 0.1.1: away 19 of 19, demo 6 of 6.
+These need a sushi server running, or `--own-engine`. Latest, on 0.1.13: 72 of 73 typed, 73 of 73 as if spoken (`--spoken`), hard 17 of 18, long 5 of 5, plain talk (`talk`) 24 of 24, misheard words (`heard`) 17 of 18, windows 19 of 19 just before the last change. On 0.1.7: hearing 48 of 50. On 0.1.1: away 19 of 19, demo 6 of 6.
 
 [SkyBench](https://github.com/0xtigerclaw/skybench), web forms filled in from a CV or messages: 9 of 9 on forms it had not seen, one try each, about 20 seconds a form. The version before scored 0 of 7, and its misses guided the fixes. Run in a hidden web window with `--practice bench`, not in Safari, with menus chosen by the page, so it is not an official result.
 

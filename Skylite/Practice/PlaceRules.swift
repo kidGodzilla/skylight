@@ -23,6 +23,17 @@ extension Practice {
         check("one line goes left to right", Labels.Word.inOrder([word("b", 100, 10, 1), word("a", 0, 12, 0), word("c", 200, 11, 2)]) == ["a", "b", "c"])
         check("a page is not a file", Mac.place("https://example.com/a") == nil)
         check("a file elsewhere", Mac.place("file:///Volumes/Disk/a%20b.txt") == "/Volumes/Disk/a b.txt")
+        let near = ["Sam Lee — Lunch?", "Sam Ortiz — Budget review", "Apex Hosting — Invoice 2291", "Priya Nair — Contract", "Gym — Holiday hours", "Theo Park — Photos", "Kate Moss-Bell — New address", "Safari", "Drafts", "Xcode", "GitHub — Build passed"]
+        func sounds(_ t: String, _ want: String?) { let got = Sounds.alike(t, names: near); check("\(t) sounds like \(want ?? "nothing"), not \(got)", want.map { w in got.contains { $0.name.hasPrefix(w) } } ?? got.isEmpty) }
+        sounds("Archive the email from Sam or tease.", "Sam Ortiz")
+        sounds("Archive the male from pre a.", "Priya")
+        sounds("Delete the email from Jim.", "Gym")
+        sounds("How much is the in voice from a pecks?", "Apex")
+        sounds("Send it to Kate Moss Bell", nil)
+        sounds("Archive the email from Sam Ortiz", nil)
+        sounds("what do you think about the weather today", nil)
+        sounds("curious why you picked gmail specifically", nil)
+        sounds("Reply to Theo and say thanks for the photos", nil)
         print("PLACES \(all - wrong) of \(all)")
     }
 }

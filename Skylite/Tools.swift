@@ -20,7 +20,7 @@ enum Tool: String, Codable, CaseIterable {
     use: does these directly. Faster and surer than clicking, and no app need be open. Set tool and only the fields shown. Dates are like "2026-03-09 14:30". item is a number [7] from an earlier result, so list or find first. \
     If the task is about a window on screen, work in that window, not with a tool. Something to tick off, or what is left to do, means reminders unless a window shows it. If no tool fits, use the screen.
     today (events and reminders; from = another day), calendar_list (from, to, text = in title), calendar_add (text, from, to), calendar_move (item, from = new start, to), reminders_list, reminders_add (text, from = due, to = list, if one is named), \
-    files_rename (item, text), files_move (item, text = folder like "Documents/Taxes", made if it isn't there yet), shortcuts_list, web (text = address or search, to = browser), selection (reads the selected text), clipboard (reads it; with text, replaces it)
+    files_rename (item, text; for several files, files_find first, then this for each), files_move (item, text = folder like "Documents/Taxes", made if it isn't there yet), shortcuts_list, web (text = address or search, to = browser), selection (reads the selected text), clipboard (reads it; with text, replaces it)
     item only: calendar_delete, reminders_done, files_read, files_open, files_trash
     text only: contacts_find, files_find (words in name or contents), shortcuts_run (exact name), remember (one fact, only if asked to), forget, history_find (words from earlier requests, for "like last time"), calc ("15% of 80", "5 miles in km"), \
     timer ("10 minutes tea", "left", "cancel"), media (play, pause, next, previous, playing), system ("volume 40", "volume up", "mute", "brightness 60", "dark on", "lock", "battery"), app_quit, eject (a disk or drive, by name)
@@ -29,7 +29,7 @@ enum Tool: String, Codable, CaseIterable {
     /// Shown only with a request about being heard. In front of every request, two lines like these made it think longer about all of them.
     static func hint(for task: String) -> String {
         guard task.range(of: #"\b(listen(s|ing)?|hear(s|ing)?|overhear|eavesdrop(ping)?|privacy|private(ly)?|mic|microphone)\b"#, options: [.regularExpression, .caseInsensitive]) != nil else { return "" }
-        return "If this asks for privacy, or for you not to listen: use tool system with text \"stop listening\". Only saying you will does nothing. The mic then stays on just for your name, so say: \"I'll only listen for “Hey Skylight” now.\"\n"
+        return "If this asks for privacy, or for you not to listen, it is about your microphone, not about windows: use tool system with text \"stop listening\". Only saying you will does nothing. The mic then stays on just for your name, so say: \"I'll only listen for “Hey Skylight” now.\"\n"
     }
 }
 
