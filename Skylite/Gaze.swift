@@ -18,12 +18,13 @@ import AppKit
 
     func isOn(_ u: Use) -> Bool { UserDefaults.standard.bool(forKey: u.rawValue) }
     func toggle(_ u: Use) {
-        if u == .scroll, !isOn(.scroll) { return setUp() }
+        if u == .scroll, !isOn(.scroll), !isSetUp { return setUp() }  // Only the first time; after that there's a button
         UserDefaults.standard.set(!isOn(u), forKey: u.rawValue)
         follow()
     }
 
     /// Scrolling is on only once it knows how these eyes look at this screen from this seat.
+    var isSetUp: Bool { fit != nil }
     func setUp() {
         guard aim == nil else { return }
         let a = EyeSetup()
