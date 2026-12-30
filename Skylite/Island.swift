@@ -281,11 +281,11 @@ struct Island: View {
                 Text("Look").font(.system(size: 12)).foregroundStyle(dim).frame(width: 66, alignment: .leading)
                 Button("Scroll") { Gaze.shared.toggle(.scroll); agent.objectWillChange.send() }.buttonStyle(Chip(on: Gaze.shared.isOn(.scroll)))
                     .help("Look near the bottom to scroll on, near the top to go back. Uses the camera")
-                if Gaze.shared.isSetUp { Button("Calibrate") { Gaze.shared.setUp() }.buttonStyle(Chip(on: false)).help("Look at the top, middle and bottom so it learns how you're sitting, then turns Scroll on. Or say “calibrate”") }
                 Button("Eye contact") { Gaze.shared.toggle(.contact); agent.objectWillChange.send() }.buttonStyle(Chip(on: Gaze.shared.isOn(.contact)))
                     .help("Look at the notch while you talk, and it knows you mean Skylight. Uses the camera")
                 Button("Nods") { Gaze.shared.toggle(.nod); agent.objectWillChange.send() }.buttonStyle(Chip(on: Gaze.shared.isOn(.nod)))
                     .help("Nod or shake your head to answer. Uses AirPods if you wear them, or else the camera, only while a question waits")
+                if Gaze.shared.isSetUp { Button("Calibrate") { Gaze.shared.setUp() }.buttonStyle(Chip(on: false)).help("Look at the top, middle and bottom so it learns how you're sitting, then turns Scroll on. Or say “calibrate”") }
             }
             .padding(.horizontal, 18)
             HStack(spacing: 6) {
