@@ -49,10 +49,10 @@ import SwiftUI
         if let e { guess.add(e); if page == .nod, let up = e.noseY, let side = e.noseX { moved(up, side, e.t, air: false) } }
         if page == .look, Date().timeIntervalSince(since) > 0.8 { rows.append(Row(spot: spot, eyes: e, down: guess.down, face: any)) }  // Eyes need a moment to get there
         if page == .read {
-            offset = max(0, offset + creep.step(down: (e ?? hidden).flatMap { !paused && Guess.facing($0) ? guess.down : nil }, ease: ease, at: Date().timeIntervalSince1970))
+            offset = max(0, offset + creep.step(down: (e ?? hidden).flatMap { !paused && Guess.facing($0) ? guess.down : nil }, tune: Creep.Tune(area: 0.15 + 0.3 * ease), at: Date().timeIntervalSince1970))
             speed = creep.speed
             let v = camera.view, now = Date().timeIntervalSince1970
-            sees = "\(Int(v.width))x\(Int(v.height))  " + (!any ? "No face" : e == nil ? "Face, but no eyes" : !Guess.facing(e!) ? "Looking away" : String(format: "Eyes %.2f, scrolls past %.2f", guess.down, Creep.line(ease)))
+            sees = "\(Int(v.width))x\(Int(v.height))  " + (!any ? "No face" : e == nil ? "Face, but no eyes" : !Guess.facing(e!) ? "Looking away" : String(format: "Eyes %.2f, scrolls past %.2f", guess.down, Creep.Tune(area: 0.15 + 0.3 * ease).line))
             looks.append(Look(t: now, eyes: e, face: any, down: guess.down, speed: speed, offset: offset, wide: v.width, tall: v.height))
             if looks.count % 75 == 0 { save(looks, "read", at: looks[0].t) }  // Every five seconds, into the same file
         }

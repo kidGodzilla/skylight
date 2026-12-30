@@ -107,12 +107,12 @@ extension Practice {
                 }
                 return out
             }
-            let r = play([(0, 20), (0.25, 10), (-0.4, 10), (1, 4), (0, 10), (-1.1, 4)])
+            let r = play([(0, 20), (0.05, 10), (-0.35, 10), (1, 4), (0, 10), (-1.1, 4)])
             print("reader, \(name): middle \(Int(r[0])), just below it \(Int(r[1])), upper part \(Int(r[2])), bottom \(Int(r[3] / 4)) a second, back in the middle \(Int(r[4])), very top \(Int(r[5]))")
             check("the middle does nothing, \(name)", abs(r[0]) < 5 && abs(r[1]) < 5 && abs(r[2]) < 5, r)
-            check("the bottom moves at a pace to read by, \(name)", (200...480).contains(r[3] / 4), r)
-            check("it stops when they leave, \(name)", abs(r[4]) < 90, r)
-            check("the top goes back, \(name)", (-1300 ... -400).contains(r[5]), r)
+            check("the bottom moves at a pace to read by, \(name)", (35...60).contains(r[3] / 4), r)
+            check("it stops when they leave, \(name)", abs(r[4]) < 40, r)
+            check("the top goes back, \(name)", (-240 ... -100).contains(r[5]), r)
         }
         check("no setup from eyes that never move", Fit((0..<114).map { Fit.Row(at: Double($0 / 38 - 1), eyes: eyes(0, tilt: 0.1, other: 0, $0, 0)) }) == nil)
         // Eyes stay low while hands swipe every two seconds, then rest, then look at the middle and low again
@@ -135,6 +135,16 @@ extension Practice {
         check("looking well below a small window isn't looking at it", on(1, small) == 9)
         for s in ["Recalibrate.", "Hey Skylight, recalibrate my eyes", "Can you calibrate the scrolling again?", "re calibrate"] { check(s, Wake.recalibrates(s)) }
         for s in ["Calibrate the display", "Open calibration notes", "Scroll down", "What does calibrate mean?"] { check(s, !Wake.recalibrates(s)) }
+        do {
+            func far(_ tune: Creep.Tune, _ at: Double, _ long: Double) -> Double { var c = Creep(), sum = 0.0; for k in 0..<Int(long * 60) { sum += c.step(down: at, tune: tune, at: 1000 + Double(k) / 60) }; return sum }
+            check("a faster setting is faster", far(.init(speed: 200), 1, 3) > 1.8 * far(.init(speed: 90), 1, 3) && far(.init(speed: 60), 1.6, 60) <= 3600)
+            check("a larger area starts higher up", far(.init(area: 0.48), 0.1, 2) > 50 && far(.init(area: 0.2), 0.1, 2) == 0 && far(.init(area: 0.2), 0.5, 2) == 0)
+            check("a longer wait waits", far(.init(wait: 1), 1, 0.9) == 0 && far(.init(wait: 0), 1, 0.9) > 30)
+            if let dir = ProcessInfo.processInfo.environment["AIM_OUT"] {
+                let v = NSHostingView(rootView: ScrollSliders(dim: .gray).padding(.vertical, 12).frame(width: 440).background(.black).environment(\.colorScheme, .dark)); v.frame = NSRect(x: 0, y: 0, width: 440, height: 110)
+                if let b = v.bitmapImageRepForCachingDisplay(in: v.bounds) { v.cacheDisplay(in: v.bounds, to: b); try? b.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(dir)/sliders.png")) }
+            }
+        }
         for s in EyeSetup.Spot.allCases {
             let v = NSHostingView(rootView: AimView(aim: EyeSetup(showing: s))); v.frame = NSRect(x: 0, y: 0, width: 900, height: 580)
             if let dir = ProcessInfo.processInfo.environment["AIM_OUT"], let b = v.bitmapImageRepForCachingDisplay(in: v.bounds) { v.cacheDisplay(in: v.bounds, to: b); try? b.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(dir)/aim-\(s).png")) }

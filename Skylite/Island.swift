@@ -288,6 +288,7 @@ struct Island: View {
                 if Gaze.shared.isSetUp { Button("Calibrate") { Gaze.shared.setUp() }.buttonStyle(Chip(on: false)).help("Look at the top, middle and bottom so it learns how you're sitting, then turns Scroll on. Or say “calibrate”") }
             }
             .padding(.horizontal, 18)
+            if Gaze.shared.isOn(.scroll) { ScrollSliders(dim: dim) }
             HStack(spacing: 6) {
                 Button("Speak") { agent.speak.toggle(); agent.objectWillChange.send() }.buttonStyle(Chip(on: agent.speak))
                 Button("Dry run") { agent.dryRun.toggle(); agent.objectWillChange.send() }.buttonStyle(Chip(on: agent.dryRun))
@@ -331,5 +332,31 @@ struct Chip: ButtonStyle {
             .background(on ? fill.opacity(0.94) : .white.opacity(0.11), in: RoundedRectangle(cornerRadius: height * 0.31, style: .continuous))
             .opacity(c.isPressed ? 0.6 : 1)
             .contentShape(Rectangle())
+    }
+}
+
+/// How scrolling with the eyes feels. Each takes effect while it's being dragged.
+struct ScrollSliders: View {
+    var dim: Color
+    @AppStorage("eyeSpeed") private var speed = Creep.Tune().speed
+    @AppStorage("eyeArea") private var area = Creep.Tune().area
+    @AppStorage("eyeWait") private var wait = Creep.Tune().wait
+
+    var body: some View {
+        VStack(spacing: 6) {
+            row("Speed", $speed, Creep.Tune.speeds, "\(Int(speed))").help("The fastest the page ever moves")
+            row("Area", $area, Creep.Tune.areas, "\(Int((area * 100).rounded()))%").help("How much of the page, from its bottom up, sets it off")
+            row("Wait", $wait, Creep.Tune.waits, String(format: "%.1f s", wait)).help("How long you look there before it moves")
+        }
+        .padding(.horizontal, 18)
+    }
+
+    private func row(_ name: String, _ v: Binding<Double>, _ r: ClosedRange<Double>, _ shown: String) -> some View {
+        HStack(spacing: 4) {
+            Text(name).foregroundStyle(dim).frame(width: 66, alignment: .leading)
+            Slider(value: v, in: r).controlSize(.small).tint(.white).accessibilityLabel(name)
+            Text(shown).monospacedDigit().foregroundStyle(dim).frame(width: 44, alignment: .trailing)
+        }
+        .font(.system(size: 12))
     }
 }

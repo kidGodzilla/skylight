@@ -181,7 +181,7 @@ import AppKit
         held = !eyes ? "hands" : busy() ? "busy" : now - seenAt > 0.25 ? "unseen" : ""
         guard eyes else { (creep, carry) = (Creep(), 0); return }  // At once, with no coasting
         let free = !busy() && aim == nil && now - seenAt < 0.25
-        carry += creep.step(down: free ? target : nil, at: now)
+        carry += creep.step(down: free ? target : nil, tune: .saved, at: now)
         let whole = carry.rounded(.towardZero)
         guard whole != 0 else { return }
         carry -= whole
