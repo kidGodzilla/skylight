@@ -8,11 +8,12 @@ import AppKit
     enum Glance { case unknown, notch, screen, away }
 
     var problem: (String) -> Void = { _ in }
+    var listening: () -> Bool = { false }
     var busy: () -> Bool = { false }  // A task is running: it does its own scrolling
     private let camera = EyeCamera()
     private var guess = Guess(), creep = Creep(), owner = Yield(), watch: Any?, scrolledAt = 0.0, carry = 0.0, target = Double?.none, seenAt = 0.0
     private var glances: [(at: Double, where: Glance)] = [], turn = 0
-    private var timer: Timer?
+    private var timer: Timer?, awake: NSObjectProtocol?, ticks = 0, held = ""
     private let motion = HeadMotion()
     private var signed: ((NodSpotter.Sign) -> Void)?, byAir = NodSpotter(), bySight = NodSpotter(least: 0.13), airAt = 0.0, lookForNods = false
 
@@ -54,7 +55,7 @@ import AppKit
         turn += 1
         if fit == nil { UserDefaults.standard.set(false, forKey: Use.scroll.rawValue) }
         let now = turn, wanted = isOn(.scroll) || isOn(.contact) || lookForNods || aim != nil
-        if !isOn(.scroll) { timer?.invalidate(); timer = nil; watch.map(NSEvent.removeMonitor); watch = nil }
+        if !isOn(.scroll) { timer?.invalidate(); timer = nil; awake.map(ProcessInfo.processInfo.endActivity); awake = nil; watch.map(NSEvent.removeMonitor); watch = nil }
         guard wanted else { camera.stop(); seeing = false; (glances, target) = ([], nil); return }
         camera.seen = { [weak self] in self?.see($0) }
         Task {
@@ -70,6 +71,8 @@ import AppKit
                     guard e.cgEvent?.getIntegerValueField(.eventSourceUserData) != Hands.tag else { return }
                     MainActor.assumeIsolated { Gaze.shared.scrolledAt = Date().timeIntervalSince1970 }
                 }
+                // With the microphone off macOS takes the app for idle, and runs the timer about once a second
+                awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical], reason: "Scrolling with the eyes")
                 timer = Timer.scheduledTimer(withTimeInterval: 1 / 60, repeats: true) { _ in MainActor.assumeIsolated { Gaze.shared.move() } }
             }
         }
@@ -103,12 +106,12 @@ import AppKit
     }
 
     /// For tuning only: with `gazeLog` set to a folder, keeps the numbers. Never a picture.
-    private struct Line: Codable { var t: Double, kind: String, eyes: Eyes?, down: Double, speed: Double, wheel: Double, wide: Double, tall: Double }
+    private struct Line: Codable { var ticks: Int, held: String, mic: Bool, t: Double, kind: String, eyes: Eyes?, down: Double, speed: Double, wheel: Double, wide: Double, tall: Double }
     private var lines: [Line] = []
     private func log(_ s: EyeCamera.Sight, at now: Double) {
         guard let dir = UserDefaults.standard.string(forKey: "gazeLog") else { return }
         let (kind, e): (String, Eyes?) = switch s { case .eyes(let e): ("eyes", e); case .hidden(let e): ("hidden", e); case .nobody: ("nobody", nil) }
-        lines.append(Line(t: now, kind: kind, eyes: e, down: place, speed: creep.speed, wheel: min(now - scrolledAt, CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .scrollWheel)), wide: camera.view.width, tall: camera.view.height))
+        lines.append(Line(ticks: ticks, held: held, mic: listening(), t: now, kind: kind, eyes: e, down: place, speed: creep.speed, wheel: min(now - scrolledAt, CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .scrollWheel)), wide: camera.view.width, tall: camera.view.height))
         if lines.count % 75 == 0 { try? JSONEncoder().encode(lines).write(to: URL(fileURLWithPath: dir).appendingPathComponent("live-\(Int(lines[0].t)).json")) }
         if lines.count > 9000 { lines = [] }  // Ten minutes a file
     }
@@ -158,6 +161,8 @@ import AppKit
         func idle(_ t: CGEventType) -> Double { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: t) }
         let touched = [.keyDown, .leftMouseDown, .rightMouseDown, .mouseMoved, .leftMouseDragged].map(idle).min()!
         let eyes = owner.eyes(scrolled: min(now - scrolledAt, idle(.scrollWheel)), touched: touched, down: target, at: now)
+        ticks += 1
+        held = !eyes ? "hands" : busy() ? "busy" : now - seenAt > 0.25 ? "unseen" : ""
         guard eyes else { (creep, carry) = (Creep(), 0); return }  // At once, with no coasting
         let free = !busy() && aim == nil && now - seenAt < 0.25
         carry += creep.step(down: free ? target : nil, at: now)

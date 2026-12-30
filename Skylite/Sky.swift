@@ -168,6 +168,7 @@ final class Choice: NSMenuItem {
         if !agent.demo { HotKey.write = { [weak self] in self?.write() } }
         if !agent.demo {
             catchTyping()
+            Gaze.shared.listening = { [weak agent] in agent?.listening ?? false }
             Gaze.shared.busy = { [weak agent] in agent?.running ?? false }
             Gaze.shared.problem = { [weak agent] in agent?.show(Note($0)); agent?.objectWillChange.send() }
             Gaze.shared.changed = { [weak agent] in agent?.objectWillChange.send() }

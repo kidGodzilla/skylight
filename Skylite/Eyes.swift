@@ -123,8 +123,8 @@ struct Yield {
     /// macOS counts these in half seconds and never says less than 0.5, so anything nearer than 0.6 is now.
     /// `scrolled` and `touched`: seconds since the page was scrolled by hand, and since anything else was touched.
     mutating func eyes(scrolled: Double, touched: Double, down: Double?, at now: Double) -> Bool {
-        if scrolled < 0.6 { (until, handed) = (now + 4, true) } else if touched < 0.6 { (until, handed) = (max(until, now + 1.5), true) }
-        guard handed else { return true }
+        if scrolled < 0.6 { (until, handed) = (now + 4, true) } else if touched < 0.6 { until = max(until, now + 0.7) }  // A click or a moved pointer only pauses it
+        guard handed else { return now >= until }
         if now >= until, let down, abs(down) < 0.35 { handed = false }
         return !handed
     }
