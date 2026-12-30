@@ -15,11 +15,17 @@ enum Pane {
     /// Asks the app under the pointer, so not on the main thread. Top left is zero, as in all of accessibility.
     static func under(_ p: CGPoint, on screen: CGRect) -> CGRect? {
         guard screen.contains(p) else { return nil }
-        let all = AXUIElementCreateSystemWide()
-        AXUIElementSetMessagingTimeout(all, 0.3)
+        // Whose window it is comes from the window list, and only that app is asked. Never this one: asking about its own
+        // views away from the main thread locks it up for good.
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        func bounds(_ w: [String: Any]) -> CGRect? { (w[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) } }
+        guard let top = list.first(where: { $0[kCGWindowLayer as String] as? Int == 0 && bounds($0)?.contains(p) == true }),
+              let owner = top[kCGWindowOwnerPID as String] as? pid_t, owner != getpid(), let window = bounds(top) else { return nil }
+        let app = AXUIElementCreateApplication(owner)
+        AXUIElementSetMessagingTimeout(app, 0.3)
         var hit: AXUIElement?
-        var found: CGRect?, window: CGRect?
-        if AXUIElementCopyElementAtPosition(all, Float(p.x), Float(p.y), &hit) == .success {
+        var found: CGRect?
+        if AXUIElementCopyElementAtPosition(app, Float(p.x), Float(p.y), &hit) == .success {
             var at = hit
             for _ in 0..<40 {
                 guard let e = at else { break }
@@ -28,17 +34,10 @@ enum Pane {
                     // A page inside a scroll area is as long as the whole page, so the outer one is the one to go by
                     if found == nil || role == "AXScrollArea" && value(e, kAXChildrenAttribute) != nil && found!.height > f.height { found = f }
                 }
-                if role == "AXWindow" || role == "AXSheet" { window = frame(e); break }
+                if role == "AXWindow" || role == "AXSheet" { break }
                 at = value(e, kAXParentAttribute).map { $0 as! AXUIElement }
             }
         }
-        if window == nil {
-            let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-            window = list.first { w in
-                w[kCGWindowLayer as String] as? Int == 0 && (w[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) }?.contains(p) == true
-            }.flatMap { ($0[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) } }
-        }
-        guard let window else { return found?.intersection(screen) }
         // Without a word from the app, a window less its title bar and toolbar
         let pane = found ?? CGRect(x: window.minX, y: window.minY + 80, width: window.width, height: window.height - 80)
         return pane.intersection(window).intersection(screen)

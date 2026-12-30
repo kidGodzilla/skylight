@@ -67,11 +67,21 @@ final class Typist: @unchecked Sendable {
         }
         if taken == false { return false }
         if taken == nil {
-            guard e.getIntegerValueField(.keyboardEventAutorepeat) == 0, Self.starts(Self.text(e), flags: e.flags), Self.onDesktop(finder) else { return false }
+            guard e.getIntegerValueField(.keyboardEventAutorepeat) == 0, Self.starts(Self.text(e), flags: e.flags) else { return false }
+            guard Self.onDesktop(finder) else { note("left to Finder: \(Self.seen)"); return false }
+            note("caught on the desktop")
             lock.withLock { open = true; pending.append(copy) }
         }
         DispatchQueue.main.async { MainActor.assumeIsolated { self.drain() } }
         return true
+    }
+
+    /// For finding out why typing wasn't caught, only with `gazeLog` set. What had focus, never what was typed.
+    nonisolated(unsafe) static var seen = ""  // Only on the tap's thread
+    private func note(_ s: String) {
+        guard let dir = UserDefaults.standard.string(forKey: "gazeLog") else { return }
+        let u = URL(fileURLWithPath: dir).appendingPathComponent("typing.txt"), old = (try? String(contentsOf: u, encoding: .utf8)) ?? ""
+        try? (old.suffix(20_000) + "\(Date()) \(s)\n").write(to: u, atomically: true, encoding: .utf8)
     }
 
     static func text(_ e: CGEvent) -> String {
@@ -97,6 +107,7 @@ final class Typist: @unchecked Sendable {
             roles.append(get(e, kAXRoleAttribute) as? String ?? "?")
             at = get(e, kAXParentAttribute)
         }
+        seen = roles.joined(separator: " in ")
         guard isDesktop(roles) else { return false }
         let shown = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
         return !shown.contains { ($0[kCGWindowOwnerPID as String] as? pid_t) == finder && ($0[kCGWindowLayer as String] as? Int) == Int(CGWindowLevelForKey(.popUpMenuWindow)) }
@@ -121,8 +132,9 @@ final class Typist: @unchecked Sendable {
         draining = true
         Task { @MainActor in
             defer { draining = false }
-            if busy() { return lock.withLock { pending = []; open = false } }  // A task is running: a stray letter is dropped, not acted on
+            if busy() { note("dropped: busy"); return lock.withLock { pending = []; open = false } }  // A task is running: a stray letter is dropped, not acted on
             var editor = field(true)
+            defer { note(editor == nil ? "the box never took the keyboard" : "handed to the box") }
             let end = Date().addingTimeInterval(1.2)
             while editor == nil, Date() < end { try? await Task.sleep(for: .milliseconds(8)); editor = field(false) }
             if editor != nil { try? await Task.sleep(for: .milliseconds(30)); editor = field(false) ?? editor }  // SwiftUI may select everything once more

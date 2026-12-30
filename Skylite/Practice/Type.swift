@@ -107,12 +107,12 @@ extension Practice {
                 }
                 return out
             }
-            let r = play([(0, 20), (0.25, 10), (-0.6, 10), (1, 4), (0, 10), (-1.1, 4)])
+            let r = play([(0, 20), (0.25, 10), (-0.4, 10), (1, 4), (0, 10), (-1.1, 4)])
             print("reader, \(name): middle \(Int(r[0])), just below it \(Int(r[1])), upper part \(Int(r[2])), bottom \(Int(r[3] / 4)) a second, back in the middle \(Int(r[4])), very top \(Int(r[5]))")
             check("the middle does nothing, \(name)", abs(r[0]) < 5 && abs(r[1]) < 5 && abs(r[2]) < 5, r)
-            check("the bottom moves at a pace to read by, \(name)", (80...175).contains(r[3] / 4), r)
-            check("it stops when they leave, \(name)", abs(r[4]) < 30, r)
-            check("the very top goes back, slowly, \(name)", (-400 ... -40).contains(r[5]), r)
+            check("the bottom moves at a pace to read by, \(name)", (200...480).contains(r[3] / 4), r)
+            check("it stops when they leave, \(name)", abs(r[4]) < 90, r)
+            check("the top goes back, \(name)", (-1300 ... -400).contains(r[5]), r)
         }
         check("no setup from eyes that never move", Fit((0..<114).map { Fit.Row(at: Double($0 / 38 - 1), eyes: eyes(0, tilt: 0.1, other: 0, $0, 0)) }) == nil)
         // Eyes stay low while hands swipe every two seconds, then rest, then look at the middle and low again
@@ -123,7 +123,7 @@ extension Practice {
                 let since = t < 2 ? 99 : swiping ? (t - 2).truncatingRemainder(dividingBy: 2) : t - 8
                 let on = turn.eyes(scrolled: max(0.5, since), touched: 99, down: d, at: 1000 + t)  // As late as macOS tells it
                 if swiping, on { fought = true }
-                if t >= 10, t < 13, on { early = true }
+                if t >= 10, t < 10.5, on { early = true }
                 if t > 14, on { back = true }
             }
             check("eyes never pull between swipes", !fought); check("nor right after them", !early); check("a fresh look gets the page back", back)
