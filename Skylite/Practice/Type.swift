@@ -92,6 +92,8 @@ extension Practice {
         for (name, other, seat) in [("usual eyes", 0.0, 0.0), ("higher eyes", 0.03, 0.0), ("lower eyes", -0.02, 0.0), ("sitting differently since the setup", 0.0, 0.2), ("leaning back since", 0.0, -0.2)] {
             var rows: [Fit.Row] = []
             for at in [-1.0, 0, 1] { for f in 0..<38 { rows.append(Fit.Row(at: at, eyes: eyes(at, tilt: 0.1 + 0.15 * sin(Double(f) / 5), other: other, f, 0))) } }
+            func aside(_ s: Double, _ f: Int) -> Eyes { var e = eyes(0, tilt: 0.1, other: other, f, 0); e.pupilX = 0.49 + s * 0.03 + 0.006 * sin(Double(f) * 2.3); e.yaw = s * -0.19 + 0.045 * cos(Double(f)); return e }
+            for s in [-1.0, 1] { for f in 0..<38 { rows.append(Fit.Row(at: 0, side: s, eyes: aside(s, f))) } }
             guard let fit = Fit(rows) else { check("a setup works, \(name)", false); continue }
             /// Plays where the eyes are, as (place, seconds), and returns how far each part scrolled.
             func play(_ parts: [(Double, Double)]) -> [Double] {
@@ -107,12 +109,14 @@ extension Practice {
                 }
                 return out
             }
+            let sides = [-1.0, 0, 1].map { s in (0..<30).map { fit.across(aside(s, $0 + 50)) ?? 9 }.reduce(0, +) / 30 }
+            check("it knows left from right, \(name)", abs(sides[0] + 0.76) < 0.2 && abs(sides[1]) < 0.2 && abs(sides[2] - 0.76) < 0.2, sides)
             let r = play([(0, 20), (0.05, 10), (-0.35, 10), (1, 4), (0, 10), (-1.1, 4)])
             print("reader, \(name): middle \(Int(r[0])), just below it \(Int(r[1])), upper part \(Int(r[2])), bottom \(Int(r[3] / 4)) a second, back in the middle \(Int(r[4])), very top \(Int(r[5]))")
             check("the middle does nothing, \(name)", abs(r[0]) < 5 && abs(r[1]) < 5 && abs(r[2]) < 5, r)
-            check("the bottom moves at a pace to read by, \(name)", (35...60).contains(r[3] / 4), r)
-            check("it stops when they leave, \(name)", abs(r[4]) < 40, r)
-            check("the top goes back, \(name)", (-240 ... -100).contains(r[5]), r)
+            check("the bottom moves at a pace to read by, \(name)", (110...216).contains(r[3] / 4), r)
+            check("it stops when they leave, \(name)", abs(r[4]) < 80, r)
+            check("the top goes back, \(name)", (-860 ... -350).contains(r[5]), r)
         }
         check("no setup from eyes that never move", Fit((0..<114).map { Fit.Row(at: Double($0 / 38 - 1), eyes: eyes(0, tilt: 0.1, other: 0, $0, 0)) }) == nil)
         // Eyes stay low while hands swipe every two seconds, then rest, then look at the middle and low again
@@ -132,6 +136,11 @@ extension Practice {
         func on(_ p: Double, _ r: CGRect) -> Double { Pane.place(p, on: screen, in: r) ?? 9 }
         check("the top of a page is under the browser's bars", abs(on(-0.84, page) + 1) < 0.05, on(-0.84, page))
         check("the bottom of a small window is where it ends", (0.9...1.1).contains(on(0.02, small)) && on(-0.45, small) < 0.1, [on(0.02, small), on(-0.45, small)])
+        let whole = CGRect(x: 0, y: 33, width: 1512, height: 949), mid = CGPoint(x: 756, y: 600)
+        func column(_ x: CGFloat, _ eyes: CGFloat?) -> CGFloat { Gaze.column(pointer: CGPoint(x: x, y: 500), eyes: eyes, page: whole, spot: mid, screen: screen)?.x ?? -1 }
+        check("a pointer left on the sidebar doesn't scroll it", column(120, 900) == 900 && column(120, nil) == 756, [column(120, 900), column(120, nil)])
+        check("looking at the sidebar does", column(900, 150) == 150)
+        check("a pointer on the page stays put", column(800, 900) == -1 && column(800, nil) == -1)
         check("looking well below a small window isn't looking at it", on(1, small) == 9)
         for s in ["Recalibrate.", "Hey Skylight, recalibrate my eyes", "Can you calibrate the scrolling again?", "re calibrate"] { check(s, Wake.recalibrates(s)) }
         for s in ["Calibrate the display", "Open calibration notes", "Scroll down", "What does calibrate mean?"] { check(s, !Wake.recalibrates(s)) }
@@ -140,8 +149,28 @@ extension Practice {
             check("a faster setting is faster", far(.init(speed: 200), 1, 3) > 1.8 * far(.init(speed: 90), 1, 3) && far(.init(speed: 60), 1.6, 60) <= 3600)
             check("a larger area starts higher up", far(.init(area: 0.48), 0.1, 2) > 50 && far(.init(area: 0.2), 0.1, 2) == 0 && far(.init(area: 0.2), 0.5, 2) == 0)
             check("a longer wait waits", far(.init(wait: 1), 1, 0.9) == 0 && far(.init(wait: 0), 1, 0.9) > 30)
+            // Someone reading down a page, their eyes staying on the line as it moves. The guess is off by up to a tenth of the page
+            for (area, off) in [(0.2, 0.0), (0.2, 0.1), (0.2, -0.1), (0.48, 0.1), (0.15, 0.0)] {
+                var c = Creep(), y = 0.1, high = 1.0, low = 0.0, moving = 0
+                for k in 0..<3600 {
+                    let m = c.step(down: 2 * (y + off) - 1, tune: .init(grabs: true, area: area), at: 1000 + Double(k) / 60)
+                    y += 0.03 / 60 - m / 800
+                    if m != 0 { moving += 1 }
+                    (high, low) = (min(high, y), max(low, y))
+                }
+                print("grab, area \(area), guess off \(off): the line stays between \(Int(high * 100))% and \(Int(low * 100))% down, page moving \(moving / 36)% of the time")
+                check("the line being read stays on the page", high > 0.05 && low < 0.98, [high, low])
+                check("a grab holds still nearly all the time", moving > 0 && moving < 720, moving)
+            }
+            var one = Creep(), most = 0.0, far1 = 0.0
+            for k in 0..<90 { let m = one.step(down: 1, tune: .init(grabs: true, area: 0.2), at: 1000 + Double(k) / 60); far1 += m; most = max(most, m * 60) }
+            check("a grab moves a fifth of the page, slowly enough to follow", abs(far1 - 160) < 2 && most < 330, [far1, most])
+            var glancing = Creep(), slipped = 0.0
+            for k in 0..<600 { slipped += abs(glancing.step(down: k % 120 < 12 ? 1 : 0, tune: .init(grabs: true), at: 1000 + Double(k) / 60)) }
+            check("a glance down doesn't grab", slipped == 0, slipped)
+            check("a sidebar's row of tabs is no page", !Pane.isPage(CGRect(x: 0, y: 0, width: 900, height: 40), in: CGRect(x: 0, y: 0, width: 900, height: 900)))
             if let dir = ProcessInfo.processInfo.environment["AIM_OUT"] {
-                let v = NSHostingView(rootView: ScrollSliders(dim: .gray).padding(.vertical, 12).frame(width: 440).background(.black).environment(\.colorScheme, .dark)); v.frame = NSRect(x: 0, y: 0, width: 440, height: 110)
+                let v = NSHostingView(rootView: ScrollSliders(dim: .gray).padding(.vertical, 12).frame(width: 440).background(.black).environment(\.colorScheme, .dark)); v.frame = NSRect(x: 0, y: 0, width: 440, height: 144)
                 if let b = v.bitmapImageRepForCachingDisplay(in: v.bounds) { v.cacheDisplay(in: v.bounds, to: b); try? b.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(dir)/sliders.png")) }
             }
         }

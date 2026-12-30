@@ -348,7 +348,7 @@ struct SetupPage: View {
             return Page(word: "Loading", tone: .cool, title: "Loading the model",
                         text: setup.packOnDisk && reached == 0 ? "Found on this Mac, so there is no model to download." : "This can take a minute.",
                         power: 0.7, reach: 0.9)
-        case .idle:
+        case .idle, .off:
             return Page(word: "Checking", tone: .cool, title: "Checking this Mac", power: 0.45, reach: 0.5)
         case .missing:
             let had = max(setup.packStarted, reached)

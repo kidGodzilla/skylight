@@ -61,6 +61,7 @@ struct Pack: Equatable, Identifiable {
 @MainActor final class Engine: ObservableObject {
     enum State: Equatable {
         case idle, missing
+        case off  // Switched off by the user: whatever needs no model still works
         case downloading(done: Int64, total: Int64, perSecond: Double)
         case starting, ready
         case failed(String)
@@ -96,9 +97,23 @@ struct Pack: Equatable, Identifiable {
     }
 
     var isReady: Bool { state == .ready }
+
+    /// Without the model: eyes, typing, simple commands and other assistants still work, and its memory is free.
+    nonisolated static var isOff: Bool { UserDefaults.standard.bool(forKey: "modelOff") }
+    func turn(on: Bool) {
+        UserDefaults.standard.set(!on, forKey: "modelOff")
+        tries = 0
+        stop()
+        guard on else { return state = .off }
+        Task {
+            while work != nil { try? await Task.sleep(for: .milliseconds(50)) }  // The last start is still winding down
+            if !Self.isOff { start() }
+        }
+    }
     func waitUntilReady() async throws {
         while state != .ready {
             if case .failed(let why) = state { throw ModelError(why) }
+            if state == .off { throw ModelError("That needs Local AI, which is off. Turn it on in Settings.") }
             if state == .missing { throw ModelError("The model isn't downloaded yet") }
             try await Task.sleep(for: .milliseconds(100))
         }
@@ -108,6 +123,7 @@ struct Pack: Equatable, Identifiable {
 
     func start() {
         guard work == nil, state != .ready else { return }
+        if !alone, Self.isOff { return state = .off }
         work = Task {
             defer { work = nil }
             if !alone, let running = await Self.answers(URL(string: "http://localhost:12345")!) {
@@ -196,7 +212,7 @@ struct Pack: Equatable, Identifiable {
     /// Has the model read the openings now, so real requests that begin with the same bytes skip them.
     /// Happens by itself once the model is ready. Cheap to repeat, so call it again when the user starts to speak or type: it wakes the GPU too.
     static func warm() {
-        guard warming == nil else { return }
+        guard warming == nil, !isOff else { return }
         warming = Task {
             for o in openings() {
                 var r = URLRequest(url: base.appendingPathComponent("v1/chat/completions"), timeoutInterval: 20)

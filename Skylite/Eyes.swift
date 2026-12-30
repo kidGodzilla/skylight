@@ -58,17 +58,18 @@ struct Guess {
 
 /// Where on the screen they look, from their own setup: -1 at the top, 0 in the middle, 1 at the bottom.
 struct Fit: Codable {
-    struct Row: Codable { var at: Double, eyes: Eyes }
-    private var mean = [0.0, 0, 0], size = [1.0, 1, 1], weight = [0.0, 0, 0], base = 0.0
+    struct Row: Codable { var at: Double, side: Double? = nil, eyes: Eyes }
+    private var side: Side?  // Missing when left couldn't be told from right, or the setup was made before it asked
+    private var mean = [0.0, 0, 0, 0], size = [1.0, 1, 1, 1], weight = [0.0, 0, 0, 0], base = 0.0
     private var knots = [-1.0, 0, 1]  // What the top, middle and bottom came out as
 
-    private static func parts(_ e: Eyes) -> [Double] { [e.pupilY, e.open, e.pitch] }
+    private static func parts(_ e: Eyes) -> [Double] { [e.pupilY, e.open, e.pitch, e.yaw * e.yaw] }  // Eyes turned to a side look raised from the front
 
     /// Nothing if the bottom can't be told from the middle.
     init?(_ all: [Row]) {
         let usual = all.map(\.eyes.open).sorted()
         guard usual.count >= 30 else { return nil }
-        let rows = all.filter { $0.eyes.open > usual[usual.count / 2] * 0.55 }, x = rows.map { Self.parts($0.eyes) }, n = Double(rows.count), k = 3
+        let open = all.filter { $0.eyes.open > usual[usual.count / 2] * 0.55 }, rows = open, x = rows.map { Self.parts($0.eyes) }, n = Double(rows.count), k = 4
         mean = (0..<k).map { c in x.reduce(0) { $0 + $1[c] } / n }
         let m = mean
         let sd = (0..<k).map { c in max(1e-4, (x.reduce(0) { $0 + pow($1[c] - m[c], 2) } / n).squareRoot()) }
@@ -80,15 +81,52 @@ struct Fit: Codable {
         var a = (0..<k).map { i in (0..<k).map { j in z.reduce(0) { $0 + $1[i] * $1[j] } + (i == j ? 0.05 * n : 0) } }
         var b = (0..<k).map { i in zip(z, rows).reduce(0) { $0 + $1.0[i] * ($1.1.at - base) } }
         for i in 0..<k { for r in (i + 1)..<max(k, i + 1) { let f = a[r][i] / a[i][i]; for c in i..<k { a[r][c] -= f * a[i][c] }; b[r] -= f * b[i] } }
-        var w = [0.0, 0, 0]
+        var w = [0.0, 0, 0, 0]
         for i in stride(from: k - 1, through: 0, by: -1) { w[i] = (b[i] - ((i + 1)..<max(k, i + 1)).reduce(0) { $0 + a[i][$1] * w[$1] }) / a[i][i] }
         weight = w
         let me = self
-        func at(_ spot: Double, _ p: Double) -> Double { let v = rows.filter { $0.at == spot }.map { me.raw($0.eyes) }.sorted(); return v.isEmpty ? 0 : v[Int(p * Double(v.count - 1))] }
+        func at(_ spot: Double, _ p: Double) -> Double { let v = rows.filter { $0.at == spot && ($0.side ?? 0) == 0 }.map { me.raw($0.eyes) }.sorted(); return v.isEmpty ? 0 : v[Int(p * Double(v.count - 1))] }
         knots = [at(-1, 0.5), at(0, 0.5), at(1, 0.5)]
         guard knots[2] - knots[1] > 0.25, knots[1] - knots[0] > 0.1, at(0, 0.8) < at(1, 0.3) else { return nil }
+        side = Side(open)
     }
-    private func raw(_ e: Eyes) -> Double { base + zip(Self.parts(e), 0..<3).reduce(0) { $0 + ($1.0 - mean[$1.1]) / size[$1.1] * weight[$1.1] } }
+    /// Where across the screen, -1 at its left edge and 1 at its right. Rough: enough to tell a sidebar from the page.
+    func across(_ e: Eyes) -> Double? { side?.across(e) }
+
+    /// Left from right, by the pupil and by how far the head turned along with it.
+    private struct Side: Codable {
+        var mean = [0.0, 0], size = [1.0, 1], weight = [0.0, 0], base = 0.0, knots = [-1.0, 0, 1]
+        static let shown = 0.76  // How far out the setup's words are, of the way to the edge
+        init?(_ rows: [Row]) {
+            let x = rows.map { Self.parts($0.eyes) }, y = rows.map { $0.side ?? 0 }, n = Double(rows.count)
+            guard y.filter({ $0 < 0 }).count >= 12, y.filter({ $0 > 0 }).count >= 12 else { return nil }
+            for c in 0..<2 {
+                let m = x.reduce(0) { $0 + $1[c] } / n, v = x.reduce(0) { $0 + ($1[c] - m) * ($1[c] - m) } / n
+                (mean[c], size[c]) = (m, max(1e-4, v.squareRoot()))
+            }
+            base = y.reduce(0, +) / n
+            var aa = 0.05 * n, ab = 0.0, bb = 0.05 * n, ya = 0.0, yb = 0.0
+            for (r, t) in zip(x, y) {
+                let a = (r[0] - mean[0]) / size[0], b = (r[1] - mean[1]) / size[1], d = t - base
+                aa += a * a; ab += a * b; bb += b * b; ya += a * d; yb += b * d
+            }
+            let det = aa * bb - ab * ab
+            weight = [(ya * bb - yb * ab) / det, (yb * aa - ya * ab) / det]
+            var got: [[Double]] = [[], [], []]
+            for r in rows { got[(r.side ?? 0) < 0 ? 0 : (r.side ?? 0) > 0 ? 2 : 1].append(raw(r.eyes)) }
+            got = got.map { $0.sorted() }
+            guard got.allSatisfy({ !$0.isEmpty }) else { return nil }
+            knots = got.map { $0[$0.count / 2] }
+            guard knots[1] - knots[0] > 0.2, knots[2] - knots[1] > 0.2, got[0][got[0].count * 4 / 5] < got[2][got[2].count / 5] else { return nil }
+        }
+        static func parts(_ e: Eyes) -> [Double] { [e.pupilX, e.yaw] }
+        func raw(_ e: Eyes) -> Double { let p = Self.parts(e); return base + (p[0] - mean[0]) / size[0] * weight[0] + (p[1] - mean[1]) / size[1] * weight[1] }
+        func across(_ e: Eyes) -> Double {
+            let r = raw(e) - knots[1], reach = r > 0 ? knots[2] - knots[1] : knots[1] - knots[0]
+            return max(-1.3, min(1.3, r / reach * Self.shown))
+        }
+    }
+    private func raw(_ e: Eyes) -> Double { base + zip(Self.parts(e), mean.indices).reduce(0) { $0 + ($1.0 - mean[$1.1]) / size[$1.1] * weight[$1.1] } }
     func place(_ e: Eyes) -> Double {
         let r = raw(e)
         return max(-1.6, min(1.6, r > knots[1] ? (r - knots[1]) / (knots[2] - knots[1]) : (r - knots[1]) / (knots[1] - knots[0])))
@@ -102,33 +140,62 @@ struct Creep {
     private var way = 0.0, since = 0.0, last = 0.0, peak = 0.0
     /// What the sliders set.
     struct Tune {
-        var speed = 60.0   // Points a second, at most
-        var area = 0.35    // How much of the page, up from its bottom, sets it off. The top takes a bit over half of that
-        var wait = 0.15    // Seconds of looking there first
+        var grabs = false  // Holds still, then moves up a little, as a hand would
+        var amount = 0.2   // How much of the page one grab moves
+        var glide = 0.8    // Seconds it takes: slow enough for eyes to stay on their line
+        static let amounts = 0.05...0.6, glides = 0.3...2.0, grabArea = 0.2
+        var speed = 215.0   // Points a second, at most
+        var area = 0.3    // How much of the page, up from its bottom, sets it off. The top takes a bit over half of that
+        var wait = 0.3    // Seconds of looking there first
         var line: Double { 1 - 2 * area }
         var top: Double { 1.2 * area - 1 }
-        static let speeds = 10.0...250, areas = 0.1...0.48, waits = 0.0...1.0
+        static let speeds = 10.0...400, areas = 0.1...0.48, waits = 0.0...1.0
         @MainActor static var saved: Tune {
             let d = UserDefaults.standard
             func v(_ k: String, _ usual: Double) -> Double { d.object(forKey: k) as? Double ?? usual }
-            return Tune(speed: v("eyeSpeed", 60), area: v("eyeArea", 0.35), wait: v("eyeWait", 0.15))
+            let grabs = d.bool(forKey: "eyeGrabs")
+            return Tune(grabs: grabs, amount: v("eyeAmount", 0.2), glide: v("eyeGlide", 0.8), speed: v("eyeSpeed", 215), area: grabs ? v("eyeGrabArea", Tune.grabArea) : v("eyeArea", 0.3), wait: v("eyeWait", 0.3))
         }
     }
 
     /// How far to move since the last call.
-    mutating func step(down: Double?, tune: Tune = Tune(), at now: Double) -> Double {
+    mutating func step(down: Double?, tune: Tune = Tune(), tall: Double = 800, at now: Double) -> Double {
+        if tune.grabs { return grab(down, tune, tall, now) }
         let dt = min(max(now - last, 0), 0.1), line = tune.line, top = tune.top
         last = now
         peak = way > 0 ? max(peak - dt * 0.5, down ?? 0) : 0
         // On the way up counts as gone, without waiting for them to arrive
-        let lean = down.map { $0 > (way > 0 ? max(line - 0.15, peak - 0.35) : line) ? 1.0 : $0 < (way < 0 ? top + 0.15 : top) ? -1 : 0 } ?? 0
+        let lean = down.map { $0 > (way > 0 ? max(line - 0.25, peak - 0.5) : line) ? 1.0 : $0 < (way < 0 ? top + 0.15 : top) ? -1 : 0 } ?? 0
         if lean != way { (way, since) = (lean, now) }
         // Looking up is where reading starts, so it waits a little longer
         let held = now - since - tune.wait - (way < 0 ? 0.25 : 0), deep = max(0, min(1, ((down ?? 0) - line) / 0.7))
         let want = way != 0 && held > 0 ? way * tune.speed * (way < 0 ? 1 : 0.6 + 0.4 * deep) : 0  // Never past the setting: people read only so fast
-        speed += (want - speed) * (1 - exp(-dt / (want == 0 ? 0.04 : 0.2)))
+        speed += (want - speed) * (1 - exp(-dt / (want == 0 ? 0.12 : 0.25)))
         if want == 0, abs(speed) < 3 { speed = 0 }
         return speed * dt
+    }
+
+    private var from = 0.0, total = 0.0, done = 0.0, rested = 0.0, fresh = true
+    /// One smooth move, then still.
+    private mutating func grab(_ down: Double?, _ tune: Tune, _ tall: Double, _ now: Double) -> Double {
+        let dt = min(max(now - last, 0.001), 0.1)
+        last = now
+        if total != 0 {
+            let x = min(1, (now - from) / tune.glide), at = total * x * x * (3 - 2 * x), move = at - done  // Eases in and out
+            (done, speed) = (at, move / dt)
+            if x >= 1 { (total, done, speed, rested) = (0, 0, 0, now) }
+            return move
+        }
+        guard let down else { return 0 }  // Eyes lost for a moment say nothing either way
+        let line = tune.line, top = min(tune.top, -0.76)  // Clear of where a grab lands, or it would go straight back
+        let lean = down > (way > 0 ? line - 0.15 : line) ? 1.0 : down < (way < 0 ? top + 0.15 : top) ? -1 : 0
+        if lean != way { (way, since, fresh) = (lean, now, true) }
+        // One a look. Still there well after it landed means they want more
+        guard way != 0, now - since > tune.wait + (way < 0 ? 0.25 : 0), now - rested > (fresh ? 0.6 : 1.5) else { return 0 }
+        // Never so far that the line they look at leaves the page, even if the guess is a bit off
+        let y = min(0.95, max(0.05, (down + 1) / 2))
+        (from, total, done, fresh) = (now, way * min(tune.amount, max(0.05, (way > 0 ? y : 1 - y) - 0.2)) * tall, 0, false)
+        return 0
     }
 }
 

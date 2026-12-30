@@ -186,7 +186,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         if speak { mouth.load() }
         Engine.shared.$state.sink { [weak self] s in
             guard let self else { return }
-            modelLoading = s != .ready
+            modelLoading = s != .ready && s != .off
             if case .failed(let why) = s, !running { (status, phase) = (why, .error) }
         }.store(in: &bag)
         let e = effort
@@ -354,7 +354,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
             let known = early.flatMap { $0.words == Self.letters(words) && !running ? $0.work : nil }
             early = nil
             if known == nil { unlikely() }  // Thinking about other words would only hold this up
-            let ours = (try? await (known ?? verdict(on: words)).value) ?? false  // Better to miss a request than act on talk
+            let ours = !practice && Engine.isOff ? false : (try? await (known ?? verdict(on: words)).value) ?? false  // Better to miss a request than act on talk
             judging -= 1
             guard stopped == halt else { return }  // They said stop in the meantime
             if ours {

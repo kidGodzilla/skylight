@@ -125,7 +125,7 @@ import FluidAudio
         case .screen: screen == .granted
         case .control: control == .granted
         case .microphone: microphone == .granted
-        case .download: model == .ready && speech >= 1
+        case .download: (model == .ready || model == .off) && speech >= 1
         case .voice: heard
         case .ready: true
         }

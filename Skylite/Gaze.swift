@@ -37,7 +37,7 @@ import AppKit
             if seeing, let s = NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 }) ?? NSScreen.main { got = await a.run(on: s) }
             aim = nil
             if let f = got.0 {
-                (fit, place) = (f, 0)
+                (fit, place, across) = (f, 0, nil)
                 UserDefaults.standard.set(try? JSONEncoder().encode(f), forKey: "eyeFit")
             }
             UserDefaults.standard.set(got.0 != nil, forKey: Use.scroll.rawValue)
@@ -92,6 +92,7 @@ import AppKit
                 g = guess.down < -0.8 ? .notch : .screen
                 if let fit, e.open > usual * 0.5 {  // Not a blink
                     place += (fit.place(e) - place) * (1 - exp(-min(0.3, max(0, now - placed)) / 0.2))
+                    if let x = fit.across(e) { across = across.map { $0 + (x - $0) * (1 - exp(-min(0.3, max(0, now - placed)) / 0.3)) } ?? x }
                     placed = now
                 }
                 (target, seenAt) = (fit == nil ? nil : onPane(), now)
@@ -155,22 +156,45 @@ import AppKit
 
     // MARK: Scrolling
 
+    private var spot: CGPoint?
+    /// Where the pointer was before it had to go to the page. A scroll takes it along, so it goes back once the page rests,
+    /// unless a hand has moved it since.
+    private var parked: CGPoint?, movedAt = 0.0
+    private var aimed: CGPoint?  // Held for a whole scroll, so it can't jump to another column halfway
+    private var across: Double?
+    private var looked: CGPoint? { across.map { CGPoint(x: min(screen.maxX - 2, max(screen.minX + 2, screen.midX + $0 * screen.width / 2)), y: min(screen.maxY - 90, max(screen.minY + 90, screen.midY + place * screen.height * 0.4))) } }
+    /// Where to scroll: the column they look at. The pointer's own place if that's about there already.
+    private func column(from p: CGPoint) -> CGPoint? { pane.flatMap { f in spot.flatMap { Self.column(pointer: p, eyes: looked?.x, page: f, spot: $0, screen: screen) } } }
+    static func column(pointer p: CGPoint, eyes x: CGFloat?, page: CGRect, spot: CGPoint, screen: CGRect) -> CGPoint? {
+        guard let x else { return page.contains(p) && p.x > page.minX + page.width * 0.25 ? nil : spot }
+        if page.contains(p), abs(p.x - x) < screen.width * 0.2 { return nil }
+        return CGPoint(x: min(page.maxX - 30, max(page.minX + 30, x)), y: spot.y)
+    }
+    private func unpark(back: Bool) {
+        aimed = nil
+        guard let p = parked else { return }
+        parked = nil
+        guard back, let e = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: p, mouseButton: .left) else { return }
+        e.setIntegerValueField(.eventSourceUserData, value: Hands.tag)
+        e.post(tap: .cgSessionEventTap)
+    }
     private func onPane() -> Double? { pane.flatMap { Pane.place(place, on: screen, in: $0) } }
 
     /// Twice a second is enough: panes move only when windows do.
     private func findPane(_ now: Double) {
-        guard now - panedAt > 0.5, let p = CGEvent(source: nil)?.location, let main = NSScreen.screens.first else { return }
+        guard now - panedAt > 0.5, let at = parked ?? CGEvent(source: nil)?.location, let main = NSScreen.screens.first else { return }
         panedAt = now
         let s = (NSScreen.screens.first { $0.safeAreaInsets.top > 0 } ?? main).frame  // The one the setup ran on
         screen = CGRect(x: s.minX, y: main.frame.maxY - s.maxY, width: s.width, height: s.height)
-        let on = screen
+        let p = looked ?? at  // The window they look at, once it knows left from right. Until then the pointer's
+        let on = screen, front = NSWorkspace.shared.frontmostApplication?.processIdentifier
         Task.detached(priority: .userInitiated) {
-            let found = Pane.under(p, on: on)
-            await MainActor.run { Gaze.shared.pane = found }
+            let found = Pane.find(pointer: p, front: front, on: on)
+            await MainActor.run { (Gaze.shared.pane, Gaze.shared.spot) = (found?.frame, found?.at) }
         }
     }
 
-    /// What a scroll wheel would move: whatever is under the pointer. Hands on the mouse or keys always win.
+    /// Moves the page being read, as a scroll wheel over it would. Hands on the mouse or keys always win.
     private func move() {
         let now = Date().timeIntervalSince1970
         func idle(_ t: CGEventType) -> Double { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: t) }
@@ -179,14 +203,17 @@ import AppKit
         ticks += 1
         findPane(now)
         held = !eyes ? "hands" : busy() ? "busy" : now - seenAt > 0.25 ? "unseen" : ""
-        guard eyes else { (creep, carry) = (Creep(), 0); return }  // At once, with no coasting
-        let free = !busy() && aim == nil && now - seenAt < 0.25
-        carry += creep.step(down: free ? target : nil, tune: .saved, at: now)
+        if touched < 0.6 { unpark(back: false) } else if now - movedAt > 0.35 { unpark(back: true) }
+        guard eyes, !busy(), aim == nil else { (creep, carry) = (Creep(), 0); return }  // At once, with no coasting
+        carry += creep.step(down: now - seenAt < 0.25 ? target : nil, tune: .saved, tall: pane.map { Double($0.height) } ?? 800, at: now)
         let whole = carry.rounded(.towardZero)
         guard whole != 0 else { return }
         carry -= whole
         guard let e = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: Int32(-whole), wheel2: 0, wheel3: 0) else { return }
         e.setIntegerValueField(.eventSourceUserData, value: Hands.tag)
+        if aimed == nil { aimed = column(from: e.location) ?? e.location; if aimed != e.location { parked = e.location } }
+        if parked != nil, let aimed { e.location = aimed }
+        movedAt = now
         e.post(tap: .cgSessionEventTap)  // Below the hardware, so it isn't taken for a hand on the wheel
     }
 }
