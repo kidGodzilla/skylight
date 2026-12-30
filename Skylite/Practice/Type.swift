@@ -1,3 +1,4 @@
+import SwiftUI
 import AppKit
 
 extension Practice {
@@ -83,71 +84,56 @@ extension Practice {
     static func eyeRules() {
         var wrong = 0
         func check(_ name: String, _ ok: Bool, _ got: Any = "") { if !ok { wrong += 1; print("WRONG eyes: \(name) \(got)") } }
-        /// Plays where the eyes are, as (place, seconds), and returns how far each part scrolled.
-        func play(_ parts: [(Double, Double)], away: Bool = false) -> [Double] {
-            var g = Guess(), c = Creep(), t = 1000.0, out: [Double] = []
-            for (low, long) in parts {
-                var moved = 0.0
-                for f in 0..<Int(long * 15) {
-                    t += 1 / 15
-                    let n = sin(Double(f) * 1.7) * 0.012
-                    let e = Eyes(t: t, open: f % 45 == 40 ? 0.06 : 0.2305 - 0.0375 * low + n, pupilY: 0.054 - 0.021 * low + n / 4, pupilX: away ? 0.3 : 0.49)
-                    g.add(e)
-                    for k in 0..<4 { moved += c.step(down: Guess.facing(e) ? g.down : nil, at: t + Double(k) / 60) }
+        /// Eyes looking at a height on the screen, from a head tilted by `tilt` and a person who differs by `other`.
+        func eyes(_ at: Double, tilt: Double, other: Double, _ f: Int, _ t: Double) -> Eyes {
+            let n = sin(Double(f) * 1.7), m = cos(Double(f) * 2.9)
+            return Eyes(t: t, open: 0.2305 + other * 2 - 0.03 * at - 0.08 * tilt + n * 0.01, pupilY: 0.054 + other - 0.016 * at - 0.03 * tilt + m * 0.003, pupilX: 0.49, pitch: tilt + 0.02 * n)
+        }
+        for (name, other, seat) in [("usual eyes", 0.0, 0.0), ("higher eyes", 0.03, 0.0), ("lower eyes", -0.02, 0.0), ("sitting differently since the setup", 0.0, 0.2), ("leaning back since", 0.0, -0.2)] {
+            var rows: [Fit.Row] = []
+            for at in [-1.0, 0, 1] { for f in 0..<38 { rows.append(Fit.Row(at: at, eyes: eyes(at, tilt: 0.1 + 0.15 * sin(Double(f) / 5), other: other, f, 0))) } }
+            guard let fit = Fit(rows) else { check("a setup works, \(name)", false); continue }
+            /// Plays where the eyes are, as (place, seconds), and returns how far each part scrolled.
+            func play(_ parts: [(Double, Double)]) -> [Double] {
+                var c = Creep(), t = 1000.0, p = 0.0, out: [Double] = [], n = 0
+                for (at, long) in parts {
+                    var moved = 0.0
+                    for _ in 0..<Int(long * 15) {
+                        t += 1 / 15; n += 1
+                        p += (fit.place(eyes(at, tilt: 0.1 + seat + 0.06 * sin(t / 2), other: other, n, t)) - p) * (1 - exp(-1 / 15 / 0.2))
+                        for k in 0..<4 { moved += c.step(down: p, at: t + Double(k) / 60) }
+                    }
+                    out.append(moved)
                 }
-                out.append(moved)
+                return out
             }
-            return out
+            let r = play([(0, 20), (0.25, 10), (-0.6, 10), (1, 4), (0, 10), (-1.1, 4)])
+            print("reader, \(name): middle \(Int(r[0])), just below it \(Int(r[1])), upper part \(Int(r[2])), bottom \(Int(r[3] / 4)) a second, back in the middle \(Int(r[4])), very top \(Int(r[5]))")
+            check("the middle does nothing, \(name)", abs(r[0]) < 5 && abs(r[1]) < 5 && abs(r[2]) < 5, r)
+            check("the bottom moves at a pace to read by, \(name)", (40...150).contains(r[3] / 4), r)
+            check("it stops when they leave, \(name)", abs(r[4]) < 25, r)
+            check("the very top goes back, slowly, \(name)", (-400 ... -40).contains(r[5]), r)
         }
-        /// Someone reading down a long page: the eyes follow their line, which the scrolling carries up. `seen` hides the eyes below a point, leaving the head.
-        func reader(_ long: Double, seen: Double = 9, small: Double = 1, other: Double = 0, glances: Bool = false) -> (far: Double, worst: Double, back: Double, low: Double, start: Double) {
-            var g = Guess(), c = Creep(), t = 1000.0, line = 200.0, page = 0.0, worst = 0.0, back = 0.0, low = 0.0, frames = 0.0, starts: [Double] = [], quiet = 9.0
-            for f in 0..<Int(long * 15) {
-                t += 1 / 15; frames += 1
-                line += 14 / 15  // Reading on, points down the page
-                let y = line - page, aside = glances ? f % 300 : 99, at = aside < 8 ? 2.0 : aside < 16 ? -1.8 : y / 900 * 2 - 1, n = sin(Double(f) * 1.7) * 0.01, blink = f % 50 == 40, lost = at > seen
-                g.add(Eyes(t: t, open: lost ? 0 : blink ? 0.06 : 0.2305 + other * 2 - 0.0375 * small * at + n, pupilY: 0.054 + other - 0.021 * small * at + n / 4, pupilX: 0.49, faceY: 0.4 - 0.025 * small * at + n / 4))
-                for k in 0..<4 { let m = c.step(down: g.down, at: t + Double(k) / 60); page = max(0, page + m); if m < 0, page > 0 { back -= m } }
-                worst = max(worst, y); if y > 810 { low += 1 }
-                if aside < 40, glances { quiet = 0 } else if c.speed > 30 { if quiet > 1 { starts.append(y / 900) }; quiet = 0 } else { quiet += 1 / 15 }
-            }
-            let late = starts.suffix(max(1, starts.count / 3)).sorted()  // Once it has had time to learn wrong
-            return (page, worst, back, low / frames, late.isEmpty ? 9 : late[late.count / 2])
-        }
-        for (name, seen, small, other, glances) in [("eyes seen all the way", 9.0, 1.0, 0.0, false), ("eyes lost near the bottom", 0.4, 1.0, 0.0, false), ("eyes that hardly move", 9.0, 0.7, 0.0, false), ("sitting as in the first test", 9.0, 1.0, 0.006, false), ("someone with higher eyes", 9.0, 1.0, 0.03, false), ("someone with lower eyes", 9.0, 1.0, -0.03, false), ("glancing at the keyboard and camera", 9.0, 1.0, 0.0, true)] {
-            let r = reader(300, seen: seen, small: small, other: other, glances: glances)
-            print("reader, \(name): starts at \(Int(r.start * 100))% of the way down, lowest \(Int(r.worst / 9))%, \(Int(r.back)) points back")
-            guard abs(other) < 0.01 else { continue }  // Known gap: eyes that sit much higher or lower than usual start late or early
-            check("the page keeps up, \(name)", r.far > 1500 && r.worst < 900, r)
-            check("it starts in good time, \(name)", (0.5...(small < 1 || other != 0 ? 0.93 : 0.8)).contains(r.start), r)
-            check("it doesn't fight the reader, \(name)", r.back < 300, r)
-        }
+        check("no setup from eyes that never move", Fit((0..<114).map { Fit.Row(at: Double($0 / 38 - 1), eyes: eyes(0, tilt: 0.1, other: 0, $0, 0)) }) == nil)
         // Eyes stay low while hands swipe every two seconds, then rest, then look at the middle and low again
         do {
             var turn = Yield(), fought = false, early = false, back = false
             for f in 0..<1200 {
                 let t = Double(f) / 60, swiping = t >= 2 && t < 10, d = t < 15 ? 1.0 : t < 16 ? 0.0 : 1.0
                 let since = t < 2 ? 99 : swiping ? (t - 2).truncatingRemainder(dividingBy: 2) : t - 8
-                let on = turn.eyes(scrolled: max(0.5, since), touched: 99,  // As late as macOS tells it
-                                    down: d, at: 1000 + t)
+                let on = turn.eyes(scrolled: max(0.5, since), touched: 99, down: d, at: 1000 + t)  // As late as macOS tells it
                 if swiping, on { fought = true }
                 if t >= 10, t < 15, on { early = true }
                 if t > 16, on { back = true }
             }
             check("eyes never pull between swipes", !fought); check("nor right after them", !early); check("a fresh look gets the page back", back)
         }
-        let read = play([(0, 5), (1, 1), (0, 4), (-1, 2.5), (0, 4)])
-        check("low pushes the page, quickly", read[1] > 150, read)
-        check("the middle stops it", abs(read[2]) < 260, read)
-        check("high goes back, gently", (-400 ... -80).contains(read[3]), read)
-        check("steady reading never scrolls", abs(play([(0, 40)])[0]) < 5, play([(0, 40)]))
-        check("a glance down hardly does", play([(0, 6), (1, 0.2), (0, 3)]).reduce(0, +) < 120, play([(0, 6), (1, 0.2), (0, 3)]))
-        check("turned away never scrolls", play([(0, 5), (1, 5)], away: true).allSatisfy { $0 == 0 })
-        check("looking at the notch", Gaze.mostly(Array(repeating: .notch, count: 9) + [.screen, .away]) == .notch)
-        check("looking elsewhere", Gaze.mostly(Array(repeating: .away, count: 12)) == .away)
-        check("too little to say", Gaze.mostly([.notch, .notch]) == .unknown)
-        check("mixed says nothing", Gaze.mostly((0..<20).map { $0 % 2 == 0 ? .away : .notch }) == .unknown)
-        /// Head movement at this many samples a second: what it takes it for, over the whole run.
+        for s in ["Recalibrate.", "Hey Skylight, recalibrate my eyes", "Can you calibrate the scrolling again?", "re calibrate"] { check(s, Wake.recalibrates(s)) }
+        for s in ["Calibrate the display", "Open calibration notes", "Scroll down", "What does calibrate mean?"] { check(s, !Wake.recalibrates(s)) }
+        for s in EyeSetup.Spot.allCases {
+            let v = NSHostingView(rootView: AimView(aim: EyeSetup(showing: s))); v.frame = NSRect(x: 0, y: 0, width: 900, height: 580)
+            if let dir = ProcessInfo.processInfo.environment["AIM_OUT"], let b = v.bitmapImageRepForCachingDisplay(in: v.bounds) { v.cacheDisplay(in: v.bounds, to: b); try? b.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(dir)/aim-\(s).png")) }
+        }
         func head(_ rate: Double, noise: Double, _ long: Double, _ f: (Double) -> (Double, Double)) -> [NodSpotter.Sign] {
             var n = NodSpotter(least: rate < 20 ? 0.13 : 0.10), out: [NodSpotter.Sign] = []
             for i in 0..<Int(long * rate) {

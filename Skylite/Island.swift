@@ -281,6 +281,7 @@ struct Island: View {
                 Text("Look").font(.system(size: 12)).foregroundStyle(dim).frame(width: 66, alignment: .leading)
                 Button("Scroll") { Gaze.shared.toggle(.scroll); agent.objectWillChange.send() }.buttonStyle(Chip(on: Gaze.shared.isOn(.scroll)))
                     .help("Look near the bottom to scroll on, near the top to go back. Uses the camera")
+                if Gaze.shared.isOn(.scroll) { Button("Recalibrate") { Gaze.shared.setUp() }.buttonStyle(Chip(on: false)).help("Set it up again for how you're sitting now. Or say “recalibrate”") }
                 Button("Eye contact") { Gaze.shared.toggle(.contact); agent.objectWillChange.send() }.buttonStyle(Chip(on: Gaze.shared.isOn(.contact)))
                     .help("Look at the notch while you talk, and it knows you mean Skylight. Uses the camera")
                 Button("Nods") { Gaze.shared.toggle(.nod); agent.objectWillChange.send() }.buttonStyle(Chip(on: Gaze.shared.isOn(.nod)))

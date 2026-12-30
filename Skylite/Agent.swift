@@ -282,6 +282,11 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
 
     /// Understood without the model. The microphone can only be turned back on by hand.
     private func heeds(_ text: String) -> Bool {
+        if !practice, !running, Wake.recalibrates(text) {
+            input = ""
+            Gaze.shared.setUp()
+            return true
+        }
         if Wake.sleeps(text) {
             input = ""
             if asleep { show(Note(Wake.hint)) } else if listening { sleep() } else { show(Note("The microphone is already off.")) }

@@ -10,21 +10,51 @@ import AppKit
     var problem: (String) -> Void = { _ in }
     var busy: () -> Bool = { false }  // A task is running: it does its own scrolling
     private let camera = EyeCamera()
-    private var guess = Guess(), creep = Creep(), owner = Yield(), watch: Any?, scrolledAt = 0.0, carry = 0.0, target = Double?.none, seenAt = 0.0, holdAt = 0.0
+    private var guess = Guess(), creep = Creep(), owner = Yield(), watch: Any?, scrolledAt = 0.0, carry = 0.0, target = Double?.none, seenAt = 0.0
     private var glances: [(at: Double, where: Glance)] = [], turn = 0
     private var timer: Timer?
     private let motion = HeadMotion()
     private var signed: ((NodSpotter.Sign) -> Void)?, byAir = NodSpotter(), bySight = NodSpotter(least: 0.13), airAt = 0.0, lookForNods = false
 
     func isOn(_ u: Use) -> Bool { UserDefaults.standard.bool(forKey: u.rawValue) }
-    func toggle(_ u: Use) { UserDefaults.standard.set(!isOn(u), forKey: u.rawValue); follow() }
+    func toggle(_ u: Use) {
+        if u == .scroll, !isOn(.scroll) { return setUp() }
+        UserDefaults.standard.set(!isOn(u), forKey: u.rawValue)
+        follow()
+    }
+
+    /// Scrolling is on only once it knows how these eyes look at this screen from this seat.
+    func setUp() {
+        guard aim == nil else { return }
+        let a = EyeSetup()
+        aim = a
+        follow()
+        Task {
+            for _ in 0..<40 where !seeing { try? await Task.sleep(for: .milliseconds(100)) }
+            var got: (Fit?, String?) = (nil, nil)
+            if seeing, let s = NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 }) ?? NSScreen.main { got = await a.run(on: s) }
+            aim = nil
+            if let f = got.0 {
+                (fit, place) = (f, 0)
+                UserDefaults.standard.set(try? JSONEncoder().encode(f), forKey: "eyeFit")
+            }
+            UserDefaults.standard.set(got.0 != nil, forKey: Use.scroll.rawValue)
+            follow()
+            changed()
+            if let why = got.1 { problem(why) }
+        }
+    }
+    private var aim: EyeSetup?, place = 0.0, placed = 0.0, seeing = false
+    private lazy var fit = UserDefaults.standard.data(forKey: "eyeFit").flatMap { try? JSONDecoder().decode(Fit.self, from: $0) }
+    var changed: () -> Void = {}
 
     /// Matches the camera to the settings.
     func follow() {
         turn += 1
-        let now = turn, wanted = isOn(.scroll) || isOn(.contact) || lookForNods
+        if fit == nil { UserDefaults.standard.set(false, forKey: Use.scroll.rawValue) }
+        let now = turn, wanted = isOn(.scroll) || isOn(.contact) || lookForNods || aim != nil
         if !isOn(.scroll) { timer?.invalidate(); timer = nil; watch.map(NSEvent.removeMonitor); watch = nil }
-        guard wanted else { camera.stop(); (glances, target) = ([], nil); return }
+        guard wanted else { camera.stop(); seeing = false; (glances, target) = ([], nil); return }
         camera.seen = { [weak self] in self?.see($0) }
         Task {
             let why = await camera.start()
@@ -47,19 +77,24 @@ import AppKit
     private func see(_ s: EyeCamera.Sight) {
         let now = Date().timeIntervalSince1970
         var g = Glance.away
+        seeing = true
         target = nil
         if case .eyes(let e) = s {
             if signed != nil, now - airAt > 1, let up = e.noseY, let side = e.noseX, let sign = bySight.add(pitch: up, yaw: side, at: e.t) { return give(sign) }
+            aim?.add(e)
+            let usual = guess.usual
             guess.add(e)
-            if Guess.facing(e) { (target, seenAt) = (guess.down, now); g = guess.down < -0.8 ? .notch : .screen }
-        } else if case .hidden(let e) = s, abs(e.yaw) < 0.45 {  // Hair, glare, or looking far down: go by the head
+            if Guess.facing(e) {
+                g = guess.down < -0.8 ? .notch : .screen
+                if let fit, e.open > usual * 0.5 {  // Not a blink
+                    place += (fit.place(e) - place) * (1 - exp(-min(0.3, max(0, now - placed)) / 0.2))
+                    placed = now
+                }
+                (target, seenAt) = (fit == nil ? nil : place, now)
+            }
+        } else if case .hidden(let e) = s, abs(e.yaw) < 0.45 {  // Hair, glare, or lids lowered far down
             g = .unknown
-            guess.add(e)
-            (target, seenAt) = (guess.down, now)
-        } else if case .nobody = s, now - seenAt < 3, guess.down > 0.2 {  // Dropped out of the bottom of the picture
-            g = .unknown
-            target = guess.down
-            holdAt = now
+            if place > 0.6, now - placed < 2 { (target, seenAt) = (place, now) }
         }
         log(s, at: now)
         glances.append((now, g))
@@ -72,7 +107,7 @@ import AppKit
     private func log(_ s: EyeCamera.Sight, at now: Double) {
         guard let dir = UserDefaults.standard.string(forKey: "gazeLog") else { return }
         let (kind, e): (String, Eyes?) = switch s { case .eyes(let e): ("eyes", e); case .hidden(let e): ("hidden", e); case .nobody: ("nobody", nil) }
-        lines.append(Line(t: now, kind: kind, eyes: e, down: guess.down, speed: creep.speed, wheel: min(now - scrolledAt, CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .scrollWheel)), wide: camera.view.width, tall: camera.view.height))
+        lines.append(Line(t: now, kind: kind, eyes: e, down: place, speed: creep.speed, wheel: min(now - scrolledAt, CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .scrollWheel)), wide: camera.view.width, tall: camera.view.height))
         if lines.count % 75 == 0 { try? JSONEncoder().encode(lines).write(to: URL(fileURLWithPath: dir).appendingPathComponent("live-\(Int(lines[0].t)).json")) }
         if lines.count > 9000 { lines = [] }  // Ten minutes a file
     }
@@ -123,7 +158,7 @@ import AppKit
         let touched = [.keyDown, .leftMouseDown, .rightMouseDown, .mouseMoved, .leftMouseDragged].map(idle).min()!
         let eyes = owner.eyes(scrolled: min(now - scrolledAt, idle(.scrollWheel)), touched: touched, down: target, at: now)
         guard eyes else { (creep, carry) = (Creep(), 0); return }  // At once, with no coasting
-        let free = !busy() && now - max(seenAt, holdAt) < 0.25
+        let free = !busy() && aim == nil && now - seenAt < 0.25
         carry += creep.step(down: free ? target : nil, at: now)
         let whole = carry.rounded(.towardZero)
         guard whole != 0 else { return }

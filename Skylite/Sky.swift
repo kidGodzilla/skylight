@@ -170,6 +170,7 @@ final class Choice: NSMenuItem {
             catchTyping()
             Gaze.shared.busy = { [weak agent] in agent?.running ?? false }
             Gaze.shared.problem = { [weak agent] in agent?.show(Note($0)); agent?.objectWillChange.send() }
+            Gaze.shared.changed = { [weak agent] in agent?.objectWillChange.send() }
             Gaze.shared.follow()
         }
         nc.addObserver(self, selector: #selector(screensChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)

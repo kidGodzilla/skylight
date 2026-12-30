@@ -88,6 +88,13 @@ extension Wake {
         return ["turn", "switch"].contains(first) && (rest.contains("on") || rest.contains("off")) && ["mode", "bluetooth", "wifi", "notifications", "fi"].contains { rest.contains($0) } && !["on", "off"].contains(w.last!)
     }
 
+    /// “Recalibrate”, “calibrate my eyes again”. Not “calibrate the display”, which is something to do on the Mac.
+    static func recalibrates(_ text: String) -> Bool {
+        let w = Phrase.words(request(in: text) ?? text).filter { !Phrase.fillers.contains($0) }
+        let about: Set = ["re", "my", "the", "your", "eye", "eyes", "scroll", "scrolling", "tracking", "tracker", "gaze", "again", "please", "can", "you", "could", "let's", "lets", "it", "now"]
+        return w.contains { ["recalibrate", "calibrate", "recalibration", "calibration", "recalibrating"].contains($0) } && w.allSatisfy { about.contains($0) || $0.hasPrefix("recalibrat") || $0.hasPrefix("calibrat") }
+    }
+
     /// Whether words were said to Skylight. `talking`: other people were just heard. `asked`: it is waiting for an answer.
     static func meant(_ text: String, running: Bool = false, asked: Bool = false, talking: Bool = false) -> Meant {
         let s = Phrase.words(text).filter { !Phrase.fillers.contains($0) }

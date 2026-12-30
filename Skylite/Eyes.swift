@@ -25,6 +25,9 @@ struct Guess {
     private var recent: [Eyes] = [], last = 0.0
     private(set) var down = 0.0
 
+    /// How wide open they usually are.
+    var usual: Double { recent.isEmpty ? 0.25 : recent.map(\.open).sorted()[recent.count / 2] }
+
     /// `open` is 0 when only the head could be seen.
     mutating func add(_ e: Eyes) {
         let eyes = e.open > 0
@@ -33,7 +36,6 @@ struct Guess {
         last = e.t
         var raw: Double
         if eyes {
-            let usual = recent.isEmpty ? 0.25 : recent.map(\.open).sorted()[recent.count / 2]
             guard e.open > usual * 0.5 else { return }  // A blink
             recent.append(e)
             recent.removeAll { e.t - $0.t > 90 }
@@ -54,25 +56,62 @@ struct Guess {
     static func facing(_ e: Eyes) -> Bool { abs(e.yaw) < 0.45 && (e.open == 0 || (0.38...0.62).contains(e.pupilX)) }
 }
 
-/// Pushes the page the way the eyes lean, harder the further they lean, and lets go when they return to the middle.
-/// The words carry the eyes back with them, so it ends by itself. Going back takes a longer look, as reading starts at the top.
+/// Where on the screen they look, from their own setup: -1 at the top, 0 in the middle, 1 at the bottom.
+struct Fit: Codable {
+    struct Row: Codable { var at: Double, eyes: Eyes }
+    private var mean = [0.0, 0, 0], size = [1.0, 1, 1], weight = [0.0, 0, 0], base = 0.0
+    private var knots = [-1.0, 0, 1]  // What the top, middle and bottom came out as
+
+    private static func parts(_ e: Eyes) -> [Double] { [e.pupilY, e.open, e.pitch] }
+
+    /// Nothing if the bottom can't be told from the middle.
+    init?(_ all: [Row]) {
+        let usual = all.map(\.eyes.open).sorted()
+        guard usual.count >= 30 else { return nil }
+        let rows = all.filter { $0.eyes.open > usual[usual.count / 2] * 0.55 }, x = rows.map { Self.parts($0.eyes) }, n = Double(rows.count), k = 3
+        mean = (0..<k).map { c in x.reduce(0) { $0 + $1[c] } / n }
+        let m = mean
+        let sd = (0..<k).map { c in max(1e-4, (x.reduce(0) { $0 + pow($1[c] - m[c], 2) } / n).squareRoot()) }
+        size = sd
+        let base = rows.reduce(0) { $0 + $1.at } / n
+        let z = x.map { r in (0..<k).map { (r[$0] - m[$0]) / sd[$0] } }
+        self.base = base
+        // Least squares, held back a little so that few pictures can't give wild weights
+        var a = (0..<k).map { i in (0..<k).map { j in z.reduce(0) { $0 + $1[i] * $1[j] } + (i == j ? 0.05 * n : 0) } }
+        var b = (0..<k).map { i in zip(z, rows).reduce(0) { $0 + $1.0[i] * ($1.1.at - base) } }
+        for i in 0..<k { for r in (i + 1)..<max(k, i + 1) { let f = a[r][i] / a[i][i]; for c in i..<k { a[r][c] -= f * a[i][c] }; b[r] -= f * b[i] } }
+        var w = [0.0, 0, 0]
+        for i in stride(from: k - 1, through: 0, by: -1) { w[i] = (b[i] - ((i + 1)..<max(k, i + 1)).reduce(0) { $0 + a[i][$1] * w[$1] }) / a[i][i] }
+        weight = w
+        let me = self
+        func at(_ spot: Double, _ p: Double) -> Double { let v = rows.filter { $0.at == spot }.map { me.raw($0.eyes) }.sorted(); return v.isEmpty ? 0 : v[Int(p * Double(v.count - 1))] }
+        knots = [at(-1, 0.5), at(0, 0.5), at(1, 0.5)]
+        guard knots[2] - knots[1] > 0.25, knots[1] - knots[0] > 0.1, at(0, 0.8) < at(1, 0.3) else { return nil }
+    }
+    private func raw(_ e: Eyes) -> Double { base + zip(Self.parts(e), 0..<3).reduce(0) { $0 + ($1.0 - mean[$1.1]) / size[$1.1] * weight[$1.1] } }
+    func place(_ e: Eyes) -> Double {
+        let r = raw(e)
+        return max(-1.6, min(1.6, r > knots[1] ? (r - knots[1]) / (knots[2] - knots[1]) : (r - knots[1]) / (knots[1] - knots[0])))
+    }
+}
+
+/// Moves the page at about the pace of reading while the eyes are near the bottom, and stops when they leave it.
+/// The whole middle does nothing. Going back takes a longer look at the very top.
 struct Creep {
     private(set) var speed = 0.0  // Points a second, down the page
     private var way = 0.0, since = 0.0, last = 0.0
-    static func line(_ ease: Double) -> Double { 0.5 - 0.4 * ease }
+    static func line(_ ease: Double) -> Double { 0.85 - 0.5 * ease }
 
     /// How far to move since the last call. `ease` runs from 0, scrolls late, to 1, soon.
     mutating func step(down: Double?, ease: Double = 0.5, at now: Double) -> Double {
-        let dt = min(max(now - last, 0), 0.1), line = Self.line(ease), top = line - 1.15
+        let dt = min(max(now - last, 0), 0.1), line = Self.line(ease)
         last = now
-        // Once moving, it goes on until the eyes are well back
-        let lean = down.map { $0 > (way > 0 ? line * 0.3 : line) ? 1.0 : $0 < (way < 0 ? top + 0.25 : top) ? -1 : 0 } ?? 0
+        let lean = down.map { $0 > (way > 0 ? line - 0.12 : line) ? 1.0 : $0 < (way < 0 ? -0.75 : -0.9) ? -1 : 0 } ?? 0
         if lean != way { (way, since) = (lean, now) }
-        let held = now - since, d = abs(down ?? 0)
-        // Down follows the eyes at once. Up starts gently and builds, so a glance at the top doesn't lose the place.
-        let want = way > 0 && held > 0.15 ? 150 + 350 * d : way < 0 && held > 0.6 ? -min(350, 60 + 120 * (held - 0.6)) : 0
-        speed += (want - speed) * (1 - exp(-dt / (want == 0 ? 0.15 : 0.3)))
-        if want == 0, abs(speed) < 4 { speed = 0 }
+        let held = now - since, deep = max(0, min(1, ((down ?? 0) - line) / 0.5))
+        let want = way > 0 && held > 0.2 ? 40 + 100 * deep : way < 0 && held > 1 ? -min(120, 40 + 40 * (held - 1)) : 0
+        speed += (want - speed) * (1 - exp(-dt / (want == 0 ? 0.06 : 0.35)))
+        if want == 0, abs(speed) < 6 { speed = 0 }
         return speed * dt
     }
 }
@@ -86,7 +125,7 @@ struct Yield {
     mutating func eyes(scrolled: Double, touched: Double, down: Double?, at now: Double) -> Bool {
         if scrolled < 0.6 { (until, handed) = (now + 4, true) } else if touched < 0.6 { (until, handed) = (max(until, now + 1.5), true) }
         guard handed else { return true }
-        if now >= until, let down, abs(down) < 0.2 { handed = false }
+        if now >= until, let down, abs(down) < 0.35 { handed = false }
         return !handed
     }
 }
