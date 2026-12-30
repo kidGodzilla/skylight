@@ -13,7 +13,7 @@ import AppKit
     private let camera = EyeCamera()
     private var guess = Guess(), creep = Creep(), owner = Yield(), watch: Any?, scrolledAt = 0.0, carry = 0.0, target = Double?.none, seenAt = 0.0
     private var glances: [(at: Double, where: Glance)] = [], turn = 0
-    private var timer: Timer?, awake: NSObjectProtocol?, ticks = 0, held = ""
+    private var timer: Timer?, awake: NSObjectProtocol?, pane: CGRect?, screen = CGRect.zero, panedAt = 0.0, ticks = 0, held = ""
     private let motion = HeadMotion()
     private var signed: ((NodSpotter.Sign) -> Void)?, byAir = NodSpotter(), bySight = NodSpotter(least: 0.13), airAt = 0.0, lookForNods = false
 
@@ -94,11 +94,11 @@ import AppKit
                     place += (fit.place(e) - place) * (1 - exp(-min(0.3, max(0, now - placed)) / 0.2))
                     placed = now
                 }
-                (target, seenAt) = (fit == nil ? nil : place, now)
+                (target, seenAt) = (fit == nil ? nil : onPane(), now)
             }
         } else if case .hidden(let e) = s, abs(e.yaw) < 0.45 {  // Hair, glare, or lids lowered far down
             g = .unknown
-            if place > 0.6, now - placed < 2 { (target, seenAt) = (place, now) }
+            if let p = onPane(), p > 0.6, now - placed < 2 { (target, seenAt) = (p, now) }
         }
         log(s, at: now)
         glances.append((now, g))
@@ -106,12 +106,12 @@ import AppKit
     }
 
     /// For tuning only: with `gazeLog` set to a folder, keeps the numbers. Never a picture.
-    private struct Line: Codable { var ticks: Int, held: String, mic: Bool, t: Double, kind: String, eyes: Eyes?, down: Double, speed: Double, wheel: Double, wide: Double, tall: Double }
+    private struct Line: Codable { var ticks: Int, held: String, mic: Bool, on: Double?, top: Double?, bottom: Double?, t: Double, kind: String, eyes: Eyes?, down: Double, speed: Double, wheel: Double, wide: Double, tall: Double }
     private var lines: [Line] = []
     private func log(_ s: EyeCamera.Sight, at now: Double) {
         guard let dir = UserDefaults.standard.string(forKey: "gazeLog") else { return }
         let (kind, e): (String, Eyes?) = switch s { case .eyes(let e): ("eyes", e); case .hidden(let e): ("hidden", e); case .nobody: ("nobody", nil) }
-        lines.append(Line(ticks: ticks, held: held, mic: listening(), t: now, kind: kind, eyes: e, down: place, speed: creep.speed, wheel: min(now - scrolledAt, CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .scrollWheel)), wide: camera.view.width, tall: camera.view.height))
+        lines.append(Line(ticks: ticks, held: held, mic: listening(), on: target, top: pane.map { $0.minY }, bottom: pane.map { $0.maxY }, t: now, kind: kind, eyes: e, down: place, speed: creep.speed, wheel: min(now - scrolledAt, CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .scrollWheel)), wide: camera.view.width, tall: camera.view.height))
         if lines.count % 75 == 0 { try? JSONEncoder().encode(lines).write(to: URL(fileURLWithPath: dir).appendingPathComponent("live-\(Int(lines[0].t)).json")) }
         if lines.count > 9000 { lines = [] }  // Ten minutes a file
     }
@@ -155,6 +155,21 @@ import AppKit
 
     // MARK: Scrolling
 
+    private func onPane() -> Double? { pane.flatMap { Pane.place(place, on: screen, in: $0) } }
+
+    /// Twice a second is enough: panes move only when windows do.
+    private func findPane(_ now: Double) {
+        guard now - panedAt > 0.5, let p = CGEvent(source: nil)?.location, let main = NSScreen.screens.first else { return }
+        panedAt = now
+        let s = (NSScreen.screens.first { $0.safeAreaInsets.top > 0 } ?? main).frame  // The one the setup ran on
+        screen = CGRect(x: s.minX, y: main.frame.maxY - s.maxY, width: s.width, height: s.height)
+        let on = screen
+        Task.detached(priority: .userInitiated) {
+            let found = Pane.under(p, on: on)
+            await MainActor.run { Gaze.shared.pane = found }
+        }
+    }
+
     /// What a scroll wheel would move: whatever is under the pointer. Hands on the mouse or keys always win.
     private func move() {
         let now = Date().timeIntervalSince1970
@@ -162,6 +177,7 @@ import AppKit
         let touched = [.keyDown, .leftMouseDown, .rightMouseDown, .mouseMoved, .leftMouseDragged].map(idle).min()!
         let eyes = owner.eyes(scrolled: min(now - scrolledAt, idle(.scrollWheel)), touched: touched, down: target, at: now)
         ticks += 1
+        findPane(now)
         held = !eyes ? "hands" : busy() ? "busy" : now - seenAt > 0.25 ? "unseen" : ""
         guard eyes else { (creep, carry) = (Creep(), 0); return }  // At once, with no coasting
         let free = !busy() && aim == nil && now - seenAt < 0.25

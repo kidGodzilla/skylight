@@ -99,18 +99,20 @@ struct Fit: Codable {
 /// The whole middle does nothing. Going back takes a longer look at the very top.
 struct Creep {
     private(set) var speed = 0.0  // Points a second, down the page
-    private var way = 0.0, since = 0.0, last = 0.0
-    static func line(_ ease: Double) -> Double { 0.85 - 0.5 * ease }
+    private var way = 0.0, since = 0.0, last = 0.0, peak = 0.0
+    static func line(_ ease: Double) -> Double { 0.7 - 0.5 * ease }
 
     /// How far to move since the last call. `ease` runs from 0, scrolls late, to 1, soon.
     mutating func step(down: Double?, ease: Double = 0.5, at now: Double) -> Double {
         let dt = min(max(now - last, 0), 0.1), line = Self.line(ease)
         last = now
-        let lean = down.map { $0 > (way > 0 ? line - 0.12 : line) ? 1.0 : $0 < (way < 0 ? -0.75 : -0.9) ? -1 : 0 } ?? 0
+        peak = way > 0 ? max(peak - dt * 0.5, down ?? 0) : 0
+        // On the way up counts as gone, without waiting for them to arrive
+        let lean = down.map { $0 > (way > 0 ? max(line - 0.15, peak - 0.45) : line) ? 1.0 : $0 < (way < 0 ? -0.75 : -0.9) ? -1 : 0 } ?? 0
         if lean != way { (way, since) = (lean, now) }
         let held = now - since, deep = max(0, min(1, ((down ?? 0) - line) / 0.5))
-        let want = way > 0 && held > 0.2 ? 40 + 100 * deep : way < 0 && held > 1 ? -min(120, 40 + 40 * (held - 1)) : 0
-        speed += (want - speed) * (1 - exp(-dt / (want == 0 ? 0.06 : 0.35)))
+        let want = way > 0 && held > 0.2 ? 75 + 95 * deep : way < 0 && held > 1 ? -min(120, 40 + 40 * (held - 1)) : 0
+        speed += (want - speed) * (1 - exp(-dt / (want == 0 ? 0.04 : 0.2)))
         if want == 0, abs(speed) < 6 { speed = 0 }
         return speed * dt
     }
@@ -123,9 +125,10 @@ struct Yield {
     /// macOS counts these in half seconds and never says less than 0.5, so anything nearer than 0.6 is now.
     /// `scrolled` and `touched`: seconds since the page was scrolled by hand, and since anything else was touched.
     mutating func eyes(scrolled: Double, touched: Double, down: Double?, at now: Double) -> Bool {
-        if scrolled < 0.6 { (until, handed) = (now + 4, true) } else if touched < 0.6 { until = max(until, now + 0.7) }  // A click or a moved pointer only pauses it
+        if scrolled < 0.6 { (until, handed) = (now + 2, true) } else if touched < 0.6 { until = max(until, now + 0.7) }  // A click or a moved pointer only pauses it
         guard handed else { return now >= until }
-        if now >= until, let down, abs(down) < 0.35 { handed = false }
+        // Six seconds of leaving it alone will do too, or someone who reads low would never get it back
+        if now >= until, let down, abs(down) < 0.4 || now > until + 4 { handed = false }
         return !handed
     }
 }

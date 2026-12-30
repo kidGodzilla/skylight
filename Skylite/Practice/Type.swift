@@ -110,8 +110,8 @@ extension Practice {
             let r = play([(0, 20), (0.25, 10), (-0.6, 10), (1, 4), (0, 10), (-1.1, 4)])
             print("reader, \(name): middle \(Int(r[0])), just below it \(Int(r[1])), upper part \(Int(r[2])), bottom \(Int(r[3] / 4)) a second, back in the middle \(Int(r[4])), very top \(Int(r[5]))")
             check("the middle does nothing, \(name)", abs(r[0]) < 5 && abs(r[1]) < 5 && abs(r[2]) < 5, r)
-            check("the bottom moves at a pace to read by, \(name)", (40...150).contains(r[3] / 4), r)
-            check("it stops when they leave, \(name)", abs(r[4]) < 25, r)
+            check("the bottom moves at a pace to read by, \(name)", (80...175).contains(r[3] / 4), r)
+            check("it stops when they leave, \(name)", abs(r[4]) < 30, r)
             check("the very top goes back, slowly, \(name)", (-400 ... -40).contains(r[5]), r)
         }
         check("no setup from eyes that never move", Fit((0..<114).map { Fit.Row(at: Double($0 / 38 - 1), eyes: eyes(0, tilt: 0.1, other: 0, $0, 0)) }) == nil)
@@ -119,15 +119,20 @@ extension Practice {
         do {
             var turn = Yield(), fought = false, early = false, back = false
             for f in 0..<1200 {
-                let t = Double(f) / 60, swiping = t >= 2 && t < 10, d = t < 15 ? 1.0 : t < 16 ? 0.0 : 1.0
+                let t = Double(f) / 60, swiping = t >= 2 && t < 10, d = t < 13 ? 1.0 : t < 14 ? 0.0 : 1.0
                 let since = t < 2 ? 99 : swiping ? (t - 2).truncatingRemainder(dividingBy: 2) : t - 8
                 let on = turn.eyes(scrolled: max(0.5, since), touched: 99, down: d, at: 1000 + t)  // As late as macOS tells it
                 if swiping, on { fought = true }
-                if t >= 10, t < 15, on { early = true }
-                if t > 16, on { back = true }
+                if t >= 10, t < 13, on { early = true }
+                if t > 14, on { back = true }
             }
             check("eyes never pull between swipes", !fought); check("nor right after them", !early); check("a fresh look gets the page back", back)
         }
+        let screen = CGRect(x: 0, y: 0, width: 1512, height: 982), page = CGRect(x: 0, y: 130, width: 1512, height: 852), small = CGRect(x: 300, y: 100, width: 700, height: 400)
+        func on(_ p: Double, _ r: CGRect) -> Double { Pane.place(p, on: screen, in: r) ?? 9 }
+        check("the top of a page is under the browser's bars", abs(on(-0.84, page) + 1) < 0.05, on(-0.84, page))
+        check("the bottom of a small window is where it ends", (0.9...1.1).contains(on(0.02, small)) && on(-0.45, small) < 0.1, [on(0.02, small), on(-0.45, small)])
+        check("looking well below a small window isn't looking at it", on(1, small) == 9)
         for s in ["Recalibrate.", "Hey Skylight, recalibrate my eyes", "Can you calibrate the scrolling again?", "re calibrate"] { check(s, Wake.recalibrates(s)) }
         for s in ["Calibrate the display", "Open calibration notes", "Scroll down", "What does calibrate mean?"] { check(s, !Wake.recalibrates(s)) }
         for s in EyeSetup.Spot.allCases {
