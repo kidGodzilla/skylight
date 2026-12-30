@@ -5,7 +5,7 @@ import Vision
 struct Eyes: Codable { var t = 0.0, open = 0.0, pupilY = 0.0, pupilX = 0.0, pitch = 0.0, yaw = 0.0, faceY = 0.0, noseY: Double? = nil, noseX: Double? = nil }
 
 /// How low they look: -1 at the top of the screen, 0 in the middle, 1 at the bottom, a little past -1 at the camera.
-/// Starts from where eyes usually sit at each height, and shifts only as far as someone's own eyes don't fit that.
+/// Starts from where eyes usually sit at each height, and shifts to fit whoever is there and how they sit.
 /// How far they travel is never learned, or one look at the keyboard would make every later move count for less.
 struct Guess {
     /// One measure at the top and the bottom of the screen, and how far it has shifted for this person.
@@ -13,14 +13,15 @@ struct Guess {
         let top: Double, bottom: Double
         var shift = 0.0
         func place(_ v: Double) -> Double { (top + bottom + 2 * shift - 2 * v) / (top - bottom) }
+        /// Measures down from the highest looks, which are at the top of the screen. The lowest say nothing: they go to the keyboard.
+        /// Hardly sinks: someone reading steadily low never looks at the top, and would have to look lower and lower.
         mutating func fit(_ v: [Double], _ gap: Double) {
             guard v.count > 30 else { return }
-            let s = v.sorted(), low = s[s.count * 15 / 100], high = s[s.count * 85 / 100]
-            let off = high > top + shift ? high - top - shift : low < bottom + shift ? low - bottom - shift : 0
-            shift += off * (1 - exp(-gap / 2))
+            let high = v.sorted()[v.count * 95 / 100], span = top - bottom
+            shift += (max(-0.12 * span, min(1.2 * span, high - top)) - shift) * (1 - exp(-gap / 1.5))
         }
     }
-    private var pupil = Scale(top: 0.081, bottom: 0.039), lid = Scale(top: 0.277, bottom: 0.202)
+    private var pupil = Scale(top: 0.075, bottom: 0.033), lid = Scale(top: 0.268, bottom: 0.193)
     private var recent: [Eyes] = [], last = 0.0
     private(set) var down = 0.0
 
@@ -35,7 +36,7 @@ struct Guess {
             let usual = recent.isEmpty ? 0.25 : recent.map(\.open).sorted()[recent.count / 2]
             guard e.open > usual * 0.5 else { return }  // A blink
             recent.append(e)
-            recent.removeAll { e.t - $0.t > 45 }
+            recent.removeAll { e.t - $0.t > 90 }
             pupil.fit(recent.map(\.pupilY), gap)
             lid.fit(recent.map(\.open), gap)
             raw = 0.7 * pupil.place(e.pupilY) + 0.3 * lid.place(e.open)
@@ -58,11 +59,11 @@ struct Guess {
 struct Creep {
     private(set) var speed = 0.0  // Points a second, down the page
     private var way = 0.0, since = 0.0, last = 0.0
-    static func line(_ ease: Double) -> Double { 0.55 - 0.4 * ease }
+    static func line(_ ease: Double) -> Double { 0.5 - 0.4 * ease }
 
     /// How far to move since the last call. `ease` runs from 0, scrolls late, to 1, soon.
     mutating func step(down: Double?, ease: Double = 0.5, at now: Double) -> Double {
-        let dt = min(max(now - last, 0), 0.1), line = Self.line(ease), top = line - 1.2
+        let dt = min(max(now - last, 0), 0.1), line = Self.line(ease), top = line - 1.15
         last = now
         // Once moving, it goes on until the eyes are well back
         let lean = down.map { $0 > (way > 0 ? line * 0.3 : line) ? 1.0 : $0 < (way < 0 ? top + 0.25 : top) ? -1 : 0 } ?? 0
