@@ -18,6 +18,9 @@ import SwiftUI
     @Published var paused = false
     @Published var ask = Ask.nod
     @Published var heard = ""
+    @Published var sees = ""
+    struct Look: Codable { var t: Double, eyes: Eyes?, face: Bool, down: Double, speed: Double, offset: Double, wide: Double, tall: Double }
+    private var looks: [Look] = []
     private var moves: [Move] = [], byAir = NodSpotter(), bySight = NodSpotter(least: 0.13), signs: [(turn: Int, air: Bool, sign: NodSpotter.Sign)] = [], turn = -1
     private let motion = HeadMotion()
     @Published var ease = 0.5
@@ -32,6 +35,7 @@ import SwiftUI
                 if let why = await camera.start() { problem = why; return }
                 on = true
             }
+            if p == .read { (looks, offset) = ([], 0) }
             page = p
             if p == .look { await look() }
             if p == .nod { await nod() }
@@ -39,14 +43,18 @@ import SwiftUI
     }
 
     private func see(_ s: EyeCamera.Sight) {
-        var e: Eyes?, any = true
-        switch s { case .eyes(let x): e = x; case .hidden: break; case .nobody: any = false }
+        var e: Eyes?, hidden: Eyes?, any = true
+        switch s { case .eyes(let x): e = x; case .hidden(let x): guess.add(x); hidden = x; case .nobody: any = false }
         face = e != nil
-        if let e { guess.add(e); if page == .nod { moved(e.pitch, e.yaw, e.t, air: false) } }
+        if let e { guess.add(e); if page == .nod, let up = e.noseY, let side = e.noseX { moved(up, side, e.t, air: false) } }
         if page == .look, Date().timeIntervalSince(since) > 0.8 { rows.append(Row(spot: spot, eyes: e, down: guess.down, face: any)) }  // Eyes need a moment to get there
         if page == .read {
-            offset = max(0, offset + creep.step(down: e.flatMap { !paused && Guess.facing($0) ? guess.down : nil }, ease: ease, at: Date().timeIntervalSince1970))
+            offset = max(0, offset + creep.step(down: (e ?? hidden).flatMap { !paused && Guess.facing($0) ? guess.down : nil }, ease: ease, at: Date().timeIntervalSince1970))
             speed = creep.speed
+            let v = camera.view, now = Date().timeIntervalSince1970
+            sees = "\(Int(v.width))x\(Int(v.height))  " + (!any ? "No face" : e == nil ? "Face, but no eyes" : !Guess.facing(e!) ? "Looking away" : String(format: "Eyes %.2f, scrolls past %.2f", guess.down, Creep.line(ease)))
+            looks.append(Look(t: now, eyes: e, face: any, down: guess.down, speed: speed, offset: offset, wide: v.width, tall: v.height))
+            if looks.count % 75 == 0 { save(looks, "read", at: looks[0].t) }  // Every five seconds, into the same file
         }
     }
 
@@ -80,10 +88,10 @@ import SwiftUI
         page = .start
     }
 
-    private func save<T: Encodable>(_ v: T, _ name: String) {
+    private func save<T: Encodable>(_ v: T, _ name: String, at: Double = Date().timeIntervalSince1970) {
         let dir = Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("gaze")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        try? JSONEncoder().encode(v).write(to: dir.appendingPathComponent("\(name)-\(Int(Date().timeIntervalSince1970)).json"))
+        try? JSONEncoder().encode(v).write(to: dir.appendingPathComponent("\(name)-\(Int(at)).json"))
     }
 
     private func look() async {
@@ -192,7 +200,8 @@ struct Screen: View {
                 Button(lab.paused ? "Resume" : "Pause") { lab.paused.toggle() }.keyboardShortcut(.space, modifiers: [])
                 Button("To the top") { lab.offset = 0 }
                 Text("Later"); Slider(value: $lab.ease, in: 0...1).frame(width: 150); Text("Sooner")
-                Text(!lab.face ? "No face" : lab.speed > 5 ? "Down" : lab.speed < -5 ? "Back up" : "Waiting").frame(width: 80, alignment: .leading).foregroundStyle(.secondary)
+                Text(lab.speed > 5 ? "Down" : lab.speed < -5 ? "Back up" : "Waiting").frame(width: 60, alignment: .leading)
+                Text(lab.sees).monospacedDigit().frame(width: 260, alignment: .leading).foregroundStyle(.secondary)
             }.padding(10).frame(maxWidth: .infinity).background(.bar)
         }
     }

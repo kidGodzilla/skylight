@@ -10,7 +10,7 @@ import AppKit
     var problem: (String) -> Void = { _ in }
     var busy: () -> Bool = { false }  // A task is running: it does its own scrolling
     private let camera = EyeCamera()
-    private var guess = Guess(), creep = Creep(), carry = 0.0, target = Double?.none, seenAt = 0.0
+    private var guess = Guess(), creep = Creep(), carry = 0.0, target = Double?.none, seenAt = 0.0, holdAt = 0.0
     private var glances: [(at: Double, where: Glance)] = [], turn = 0
     private var timer: Timer?
     private let motion = HeadMotion()
@@ -44,12 +44,32 @@ import AppKit
         var g = Glance.away
         target = nil
         if case .eyes(let e) = s {
-            if signed != nil, now - airAt > 1, let sign = bySight.add(pitch: e.pitch, yaw: e.yaw, at: e.t) { return give(sign) }
+            if signed != nil, now - airAt > 1, let up = e.noseY, let side = e.noseX, let sign = bySight.add(pitch: up, yaw: side, at: e.t) { return give(sign) }
             guess.add(e)
-            if Guess.facing(e) { (target, seenAt) = (guess.down, now); g = guess.down < -0.45 ? .notch : .screen }
-        } else if case .hidden = s { g = .unknown }  // Hair, a hand, or looking far down
+            if Guess.facing(e) { (target, seenAt) = (guess.down, now); g = guess.down < -0.8 ? .notch : .screen }
+        } else if case .hidden(let e) = s, abs(e.yaw) < 0.45 {  // Hair, glare, or looking far down: go by the head
+            g = .unknown
+            guess.add(e)
+            (target, seenAt) = (guess.down, now)
+        } else if case .nobody = s, now - seenAt < 3, guess.down > 0.2 {  // Dropped out of the bottom of the picture
+            g = .unknown
+            target = guess.down
+            holdAt = now
+        }
+        log(s, at: now)
         glances.append((now, g))
         glances.removeAll { now - $0.at > 12 }
+    }
+
+    /// For tuning only: with `gazeLog` set to a folder, keeps the numbers. Never a picture.
+    private struct Line: Codable { var t: Double, kind: String, eyes: Eyes?, down: Double, speed: Double, wheel: Double, wide: Double, tall: Double }
+    private var lines: [Line] = []
+    private func log(_ s: EyeCamera.Sight, at now: Double) {
+        guard let dir = UserDefaults.standard.string(forKey: "gazeLog") else { return }
+        let (kind, e): (String, Eyes?) = switch s { case .eyes(let e): ("eyes", e); case .hidden(let e): ("hidden", e); case .nobody: ("nobody", nil) }
+        lines.append(Line(t: now, kind: kind, eyes: e, down: guess.down, speed: creep.speed, wheel: CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .scrollWheel), wide: camera.view.width, tall: camera.view.height))
+        if lines.count % 75 == 0 { try? JSONEncoder().encode(lines).write(to: URL(fileURLWithPath: dir).appendingPathComponent("live-\(Int(lines[0].t)).json")) }
+        if lines.count > 9000 { lines = [] }  // Ten minutes a file
     }
 
     /// Where they mostly looked over the last seconds. Needs a clear majority, or it says nothing.
@@ -96,7 +116,7 @@ import AppKit
         let now = Date().timeIntervalSince1970
         func idle(_ t: CGEventType) -> Double { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: t) }
         let hands = idle(.keyDown) < 1.5 || idle(.scrollWheel) < 1.5 || idle(.leftMouseDown) < 1 || idle(.mouseMoved) < 0.4 || idle(.leftMouseDragged) < 1
-        let free = !hands && !busy() && now - seenAt < 0.25
+        let free = !hands && !busy() && now - max(seenAt, holdAt) < 0.25
         carry += creep.step(down: free ? target : nil, at: now)
         let whole = carry.rounded(.towardZero)
         guard whole != 0 else { return }
