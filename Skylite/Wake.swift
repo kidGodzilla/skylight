@@ -127,9 +127,10 @@ struct DoubleTap {
     mutating func other() { last = -.infinity }
 }
 
-/// Caps Lock twice, or ⌥S, from anywhere. Twice leaves Caps Lock as it was.
+/// From anywhere: Caps Lock twice opens the field, ⌥S starts and stops listening. Twice leaves Caps Lock as it was.
 @MainActor enum HotKey {
-    static let label = "Caps Lock twice"
+    static let label = "⌥S"
+    static var write: () -> Void = {}
     private static var taps = DoubleTap()
     private static var monitors: [Any] = []
     private static var act: () -> Void = {}
@@ -140,7 +141,7 @@ struct DoubleTap {
         guard ref == nil else { return }
         let see: (NSEvent) -> Void = { e in
             let (key, at, flags) = (e.keyCode, e.timestamp, e.type == .flagsChanged)
-            MainActor.assumeIsolated { if flags, key == UInt16(kVK_CapsLock) { if taps.tap(at: at) { act() } } else { taps.other() } }
+            MainActor.assumeIsolated { if flags, key == UInt16(kVK_CapsLock) { if taps.tap(at: at) { write() } } else { taps.other() } }
         }
         if let m = NSEvent.addGlobalMonitorForEvents(matching: [.flagsChanged, .keyDown], handler: see) { monitors.append(m) }
         if let m = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .keyDown], handler: { see($0); return $0 }) { monitors.append(m) }

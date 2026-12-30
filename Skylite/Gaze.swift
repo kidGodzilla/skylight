@@ -1,0 +1,108 @@
+import AppKit
+
+/// What the eyes and head are used for. All are off until switched on, and the camera is only on while one of them is.
+@MainActor final class Gaze {
+    static let shared = Gaze()
+    enum Use: String, CaseIterable { case scroll = "eyeScroll", contact = "eyeContact", nod = "headNods" }
+    /// Where they looked while speaking. The camera sits in the notch, so looking there is looking at Skylight.
+    enum Glance { case unknown, notch, screen, away }
+
+    var problem: (String) -> Void = { _ in }
+    var busy: () -> Bool = { false }  // A task is running: it does its own scrolling
+    private let camera = EyeCamera()
+    private var guess = Guess(), creep = Creep(), carry = 0.0, target = Double?.none, seenAt = 0.0
+    private var glances: [(at: Double, where: Glance)] = [], turn = 0
+    private var timer: Timer?
+    private let motion = HeadMotion()
+    private var signed: ((NodSpotter.Sign) -> Void)?, byAir = NodSpotter(), bySight = NodSpotter(least: 0.13), airAt = 0.0, lookForNods = false
+
+    func isOn(_ u: Use) -> Bool { UserDefaults.standard.bool(forKey: u.rawValue) }
+    func toggle(_ u: Use) { UserDefaults.standard.set(!isOn(u), forKey: u.rawValue); follow() }
+
+    /// Matches the camera to the settings.
+    func follow() {
+        turn += 1
+        let now = turn, wanted = isOn(.scroll) || isOn(.contact) || lookForNods
+        if !isOn(.scroll) { timer?.invalidate(); timer = nil }
+        guard wanted else { camera.stop(); (glances, target) = ([], nil); return }
+        camera.seen = { [weak self] in self?.see($0) }
+        Task {
+            let why = await camera.start()
+            guard now == turn else { return }
+            if let why {
+                for u in Use.allCases { UserDefaults.standard.set(false, forKey: u.rawValue) }
+                return problem(why)
+            }
+            if isOn(.scroll), timer == nil {
+                timer = Timer.scheduledTimer(withTimeInterval: 1 / 60, repeats: true) { _ in MainActor.assumeIsolated { Gaze.shared.move() } }
+            }
+        }
+    }
+
+    private func see(_ s: EyeCamera.Sight) {
+        let now = Date().timeIntervalSince1970
+        var g = Glance.away
+        target = nil
+        if case .eyes(let e) = s {
+            if signed != nil, now - airAt > 1, let sign = bySight.add(pitch: e.pitch, yaw: e.yaw, at: e.t) { return give(sign) }
+            guess.add(e)
+            if Guess.facing(e) { (target, seenAt) = (guess.down, now); g = guess.down < -0.45 ? .notch : .screen }
+        } else if case .hidden = s { g = .unknown }  // Hair, a hand, or looking far down
+        glances.append((now, g))
+        glances.removeAll { now - $0.at > 12 }
+    }
+
+    /// Where they mostly looked over the last seconds. Needs a clear majority, or it says nothing.
+    func glance(over seconds: Double) -> Glance {
+        guard isOn(.contact), !camera.shared else { return .unknown }
+        let now = Date().timeIntervalSince1970
+        return Self.mostly(glances.filter { now - $0.at < max(1.5, min(seconds, 10)) }.map(\.where))
+    }
+    static func mostly(_ v: [Glance]) -> Glance {
+        guard v.count >= 8 else { return .unknown }
+        func share(_ g: Glance) -> Double { Double(v.filter { $0 == g }.count) / Double(v.count) }
+        return share(.away) > 0.7 ? .away : share(.notch) > 0.5 ? .notch : share(.notch) + share(.screen) > 0.7 ? .screen : .unknown
+    }
+
+    // MARK: Nods
+
+    /// Watches for one nod or shake while a question waits. AirPods first; the camera only if they say nothing.
+    func awaitSign(_ done: @escaping (NodSpotter.Sign) -> Void) {
+        guard isOn(.nod) else { return }
+        (signed, byAir, bySight, airAt) = (done, NodSpotter(), NodSpotter(least: 0.13), 0)
+        motion.start { [weak self] pitch, yaw, t in
+            guard let self, signed != nil else { return }
+            airAt = Date().timeIntervalSince1970
+            if let sign = byAir.add(pitch: pitch, yaw: yaw, at: t) { give(sign) }
+        }
+        Task {
+            try? await Task.sleep(for: .seconds(1))
+            guard signed != nil, airAt == 0 else { return }
+            lookForNods = true
+            follow()
+        }
+    }
+    func stopSigns() {
+        signed = nil
+        motion.stop()
+        if lookForNods { lookForNods = false; follow() }
+    }
+    private func give(_ s: NodSpotter.Sign) { signed?(s) }
+
+    // MARK: Scrolling
+
+    /// What a scroll wheel would move: whatever is under the pointer. Hands on the mouse or keys always win.
+    private func move() {
+        let now = Date().timeIntervalSince1970
+        func idle(_ t: CGEventType) -> Double { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: t) }
+        let hands = idle(.keyDown) < 1.5 || idle(.scrollWheel) < 1.5 || idle(.leftMouseDown) < 1 || idle(.mouseMoved) < 0.4 || idle(.leftMouseDragged) < 1
+        let free = !hands && !busy() && now - seenAt < 0.25
+        carry += creep.step(down: free ? target : nil, at: now)
+        let whole = carry.rounded(.towardZero)
+        guard whole != 0 else { return }
+        carry -= whole
+        guard !hands, let e = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: Int32(-whole), wheel2: 0, wheel3: 0) else { return }
+        e.setIntegerValueField(.eventSourceUserData, value: Hands.tag)
+        e.post(tap: .cgSessionEventTap)  // Below the hardware, so it isn't taken for a hand on the wheel
+    }
+}

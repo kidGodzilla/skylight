@@ -277,6 +277,16 @@ struct Island: View {
                 }
                 .padding(.horizontal, 18)
             }
+            HStack(spacing: 4) {
+                Text("Look").font(.system(size: 12)).foregroundStyle(dim).frame(width: 66, alignment: .leading)
+                Button("Scroll") { Gaze.shared.toggle(.scroll); agent.objectWillChange.send() }.buttonStyle(Chip(on: Gaze.shared.isOn(.scroll)))
+                    .help("Look near the bottom to scroll on, near the top to go back. Uses the camera")
+                Button("Eye contact") { Gaze.shared.toggle(.contact); agent.objectWillChange.send() }.buttonStyle(Chip(on: Gaze.shared.isOn(.contact)))
+                    .help("Look at the notch while you talk, and it knows you mean Skylight. Uses the camera")
+                Button("Nods") { Gaze.shared.toggle(.nod); agent.objectWillChange.send() }.buttonStyle(Chip(on: Gaze.shared.isOn(.nod)))
+                    .help("Nod or shake your head to answer. Uses AirPods if you wear them, or else the camera, only while a question waits")
+            }
+            .padding(.horizontal, 18)
             HStack(spacing: 6) {
                 Button("Speak") { agent.speak.toggle(); agent.objectWillChange.send() }.buttonStyle(Chip(on: agent.speak))
                 Button("Dry run") { agent.dryRun.toggle(); agent.objectWillChange.send() }.buttonStyle(Chip(on: agent.dryRun))

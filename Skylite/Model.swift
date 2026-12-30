@@ -585,13 +585,13 @@ struct Model {
     """
 
     /// Whether something overheard was meant for us. Words only, so it is quick.
-    func isForUs(_ words: String, doing: String?, question: String?, earlier: [Turn], overheard: [String]) async throws -> Bool {
+    func isForUs(_ words: String, doing: String?, question: String?, earlier: [Turn], overheard: [String], away: Bool = false) async throws -> Bool {
         struct Answer: Codable { var for_assistant: Bool }
         let (out, _) = try await ask("""
         The assistant is \(question.map { "waiting for an answer to its question: “\($0)”" } ?? doing.map { "busy with: \($0)" } ?? "idle").
         Its last requests: \(earlier.isEmpty ? "none" : earlier.suffix(3).map { "“\($0.request)”" }.joined(separator: "; "))
         Heard just before and ignored: \(overheard.isEmpty ? "nothing" : overheard.map { "“\($0)”" }.joined(separator: " "))
-        Newest words: “\(words)”
+        \(away ? "The user was turned away from the screen while saying this, as if to someone else in the room.\n" : "")Newest words: “\(words)”
         """, system: Self.listener, schema: Self.listenerSchema)
         return try JSONDecoder().decode(Answer.self, from: Data(out.utf8)).for_assistant
     }

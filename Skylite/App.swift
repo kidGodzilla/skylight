@@ -112,7 +112,7 @@ import SwiftUI
 
     /// Opened again while it's already running.
     func applicationShouldHandleReopen(_ app: NSApplication, hasVisibleWindows: Bool) -> Bool {
-        if let setup { setup.makeKeyAndOrderFront(nil) } else if demo == nil, let agent { agent.show(Note("I'm up here. Talk, or hover over the notch to type.")) }
+        if let setup { setup.makeKeyAndOrderFront(nil) } else if demo == nil, let agent { agent.show(Note("I'm up here. Talk, press Caps Lock twice, or just type on the desktop.")) }
         return false
     }
 

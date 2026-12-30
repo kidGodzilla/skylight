@@ -165,6 +165,13 @@ final class Choice: NSMenuItem {
         agent.$phase.sink { [weak self] in self?.tuck(for: $0) }.store(in: &bag)
         agent.objectWillChange.sink { [weak self] in self?.queue() }.store(in: &bag)
         let nc = NotificationCenter.default
+        if !agent.demo { HotKey.write = { [weak self] in self?.write() } }
+        if !agent.demo {
+            catchTyping()
+            Gaze.shared.busy = { [weak agent] in agent?.running ?? false }
+            Gaze.shared.problem = { [weak agent] in agent?.show(Note($0)); agent?.objectWillChange.send() }
+            Gaze.shared.follow()
+        }
         nc.addObserver(self, selector: #selector(screensChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(accessibilityChanged),
                                                           name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
@@ -185,6 +192,8 @@ final class Choice: NSMenuItem {
         if agent.running || !agent.steps.isEmpty { add("Show Steps") { [weak self] in self?.reveal(.steps) } }
         add("History and Memory") { [weak self] in self?.showMemory() }
         add("Open Demo Apps") { [weak self] in self?.agent.show(Note(Companion.open() ? Companion.hint : "The demo apps are missing. Install Skylight again.")) }
+        add("Type on Desktop to Ask") { Typist.on.toggle() }
+        m.items.last?.state = Typist.on ? .on : .off
         add("Settings") { [weak self] in self?.reveal(.settings) }
         add("Open at Login") {
             let s = SMAppService.mainApp
@@ -425,6 +434,32 @@ final class Choice: NSMenuItem {
         refresh()
     }
 
+    /// Opens the field without the pointer. Asked again, it closes.
+    func write() {
+        if focused { return exit() }
+        guard !tucked else { return }
+        beginTyping()
+    }
+
+    private func beginTyping() {
+        if !typed, !agent.input.isEmpty { agent.input = "" }  // Half-heard speech
+        (entry, nudged) = (true, false)
+        panel.makeKey()
+        refresh()
+    }
+
+    /// Letters typed on the bare desktop.
+    func catchTyping() {
+        Typist.shared.install(field: { [weak self] opened in
+            guard let self else { return nil }
+            if opened, !focused { beginTyping() }
+            return panel.isKeyWindow ? panel.firstResponder as? NSTextView : nil
+        }, busy: { [weak self] in self.map { $0.agent.running || $0.tucked } ?? true }, late: { [weak self] in
+            guard let self, !$0.isEmpty else { return }
+            edited(agent.input + $0)
+        })
+    }
+
     /// A real edit, unlike speech arriving in the same field. Only this quiets the mic and pauses the task.
     func edited(_ text: String) {
         guard text != agent.input else { return }
@@ -438,6 +473,7 @@ final class Choice: NSMenuItem {
     /// Closes the field and hands the keyboard back.
     func exit() {
         dwell?.cancel()
+        Typist.shared.closed()
         (entry, nudged) = (false, false)
         if drawer == nil { more = false }
         dropKey()
@@ -476,7 +512,12 @@ final class Choice: NSMenuItem {
     }
 
     func windowDidBecomeKey(_ n: Notification) { focused = true; refresh() }
-    func windowDidResignKey(_ n: Notification) { focused = false; refresh() }
+    func windowDidResignKey(_ n: Notification) {
+        focused = false
+        Typist.shared.closed()
+        if !hovering, !typed { entry = false }  // Opened by typing, then left for something else
+        refresh()
+    }
 
     // MARK: Environment
 

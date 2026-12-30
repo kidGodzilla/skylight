@@ -326,6 +326,9 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
             return take(text, whole: nil)
         }
         let full = whole != nil && (!running || (spoken && !acted && !asking)) ? whole! : text
+        // They looked at the notch while saying it, and nobody else is being talked to
+        let glance = practice ? Gaze.Glance.unknown : Gaze.shared.glance(over: Double(full.count) / 14 + 1)
+        if glance == .notch, judging == 0, !aside { overheard = []; return take(full, whole: whole) }
         if !running, judging == 0, !aside, quick(full)?.ask != nil { return take(full, whole: nil) }
         if judging == 0 {  // Plain cases need no model
             switch meant(full) {
@@ -406,8 +409,9 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
     private static func letters(_ s: String) -> String { s.lowercased().filter { $0.isLetter || $0.isNumber } }
     private func verdict(on words: String) -> Task<Bool, Error> {
         overheard.removeAll { Date().timeIntervalSince($0.at) > 120 }
+        let looked = practice ? Gaze.Glance.unknown : Gaze.shared.glance(over: Double(words.count) / 14 + 1)
         let doing = running ? task : nil, question = waiting ? status : nil, turns = turns, before = overheard.suffix(6).map(\.text)
-        return Task { try await Model(effort: "off").isForUs(words, doing: doing, question: question, earlier: turns, overheard: before) }
+        return Task { try await Model(effort: "off").isForUs(words, doing: doing, question: question, earlier: turns, overheard: before, away: looked == .away) }
     }
 
     private func take(_ text: String, whole: String?) {
@@ -1348,6 +1352,15 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         asking = true
         defer { asking = false; removeNotes { $0.lasting && !$0.drawn } }
         if speak { mouth.speak(question) }
+        // Sending, paying and deleting need a yes in words: a nod can be an accident. Shaking your head always counts.
+        let careful = kind == .approval || Gate.kind(asking: question) != nil
+        if !practice, NodSpotter.answers(question) {
+            Gaze.shared.awaitSign { [weak self] sign in
+                guard let self, waiting else { return }
+                if sign == .yes, careful { status = question + " Say or type yes to this one." } else { submit(sign == .yes ? "Yes" : "No") }
+            }
+        }
+        defer { if !practice { Gaze.shared.stopSigns() } }
         let began = Date()
         while !replied {
             if unattended, Date().timeIntervalSince(began) > 600 { throw ModelError("Nobody answered, so I stopped at: \(question)") }
