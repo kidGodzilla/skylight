@@ -131,7 +131,7 @@ struct Pack: Equatable, Identifiable {
                            "--no-update-check", "--log-file", "off"]  // Its log would keep the start of every request on disk
             p.standardOutput = FileHandle.nullDevice
             p.standardError = errors
-            errors.fileHandleForReading.readabilityHandler = { tail.add($0.availableData) }  // In memory only
+            errors.fileHandleForReading.readabilityHandler = { tail.read($0) }  // In memory only
             do { try p.run() } catch { return state = .failed("The model couldn't start: \(error.localizedDescription)") }
             server = p
             Self.outlive(p)
@@ -222,7 +222,7 @@ struct Pack: Equatable, Identifiable {
             p.executableURL = tool
             p.arguments = ["pull", pack.repo]
             (p.standardOutput, p.standardError) = (out, out)
-            out.fileHandleForReading.readabilityHandler = { tail.add($0.availableData) }
+            out.fileHandleForReading.readabilityHandler = { tail.read($0) }
             do { try p.run() } catch { work = nil; return state = .failed("The download couldn't start: \(error.localizedDescription)") }
             puller = p
             var marks: [(Date, Int64)] = []
@@ -257,6 +257,11 @@ struct Pack: Equatable, Identifiable {
     private final class Tail: @unchecked Sendable {
         private let lock = NSLock()
         private var text = ""
+        /// Empty means the other end closed. It would be called again at once, forever, taking a whole core.
+        func read(_ h: FileHandle) {
+            let d = h.availableData
+            if d.isEmpty { h.readabilityHandler = nil } else { add(d) }
+        }
         func add(_ d: Data) { lock.withLock { text = String((text + String(decoding: d, as: UTF8.self)).suffix(2000)) } }
         var last: String {
             lock.withLock { text.components(separatedBy: CharacterSet(charactersIn: "\r\n")).last { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.map { String($0.prefix(160)) } ?? "" }
