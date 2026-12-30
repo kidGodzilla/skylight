@@ -10,7 +10,7 @@ import AppKit
     var problem: (String) -> Void = { _ in }
     var busy: () -> Bool = { false }  // A task is running: it does its own scrolling
     private let camera = EyeCamera()
-    private var guess = Guess(), creep = Creep(), carry = 0.0, target = Double?.none, seenAt = 0.0, holdAt = 0.0
+    private var guess = Guess(), creep = Creep(), owner = Yield(), carry = 0.0, target = Double?.none, seenAt = 0.0, holdAt = 0.0
     private var glances: [(at: Double, where: Glance)] = [], turn = 0
     private var timer: Timer?
     private let motion = HeadMotion()
@@ -115,13 +115,15 @@ import AppKit
     private func move() {
         let now = Date().timeIntervalSince1970
         func idle(_ t: CGEventType) -> Double { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: t) }
-        let hands = idle(.keyDown) < 1.5 || idle(.scrollWheel) < 1.5 || idle(.leftMouseDown) < 1 || idle(.mouseMoved) < 0.4 || idle(.leftMouseDragged) < 1
-        let free = !hands && !busy() && now - max(seenAt, holdAt) < 0.25
+        let touched = [.keyDown, .leftMouseDown, .rightMouseDown, .mouseMoved, .leftMouseDragged].map(idle).min()!
+        let eyes = owner.eyes(scrolled: idle(.scrollWheel), touched: touched, down: target, at: now)
+        guard eyes else { (creep, carry) = (Creep(), 0); return }  // At once, with no coasting
+        let free = !busy() && now - max(seenAt, holdAt) < 0.25
         carry += creep.step(down: free ? target : nil, at: now)
         let whole = carry.rounded(.towardZero)
         guard whole != 0 else { return }
         carry -= whole
-        guard !hands, let e = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: Int32(-whole), wheel2: 0, wheel3: 0) else { return }
+        guard let e = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: Int32(-whole), wheel2: 0, wheel3: 0) else { return }
         e.setIntegerValueField(.eventSourceUserData, value: Hands.tag)
         e.post(tap: .cgSessionEventTap)  // Below the hardware, so it isn't taken for a hand on the wheel
     }

@@ -121,6 +121,19 @@ extension Practice {
             if other == 0 { check("it starts in good time, \(name)", (0.45...0.8).contains(r.start), r) }  // Known gap: eyes that sit much higher or lower than usual start late or early
             check("it doesn't fight the reader, \(name)", r.back < 300, r)
         }
+        // Eyes stay low while hands swipe every two seconds, then rest, then look at the middle and low again
+        do {
+            var turn = Yield(), fought = false, early = false, back = false
+            for f in 0..<1200 {
+                let t = Double(f) / 60, swiping = t >= 2 && t < 10, d = t < 15 ? 1.0 : t < 16 ? 0.0 : 1.0
+                let since = t < 2 ? 99 : swiping ? (t - 2).truncatingRemainder(dividingBy: 2) : t - 8
+                let on = turn.eyes(scrolled: since, touched: 99, down: d, at: 1000 + t)
+                if swiping, on { fought = true }
+                if t >= 10, t < 15, on { early = true }
+                if t > 16, on { back = true }
+            }
+            check("eyes never pull between swipes", !fought); check("nor right after them", !early); check("a fresh look gets the page back", back)
+        }
         let read = play([(0, 5), (1, 1), (0, 4), (-1, 2.5), (0, 4)])
         check("low pushes the page, quickly", read[1] > 200, read)
         check("the middle stops it", abs(read[2]) < 260, read)

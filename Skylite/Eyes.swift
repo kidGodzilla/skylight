@@ -76,6 +76,19 @@ struct Creep {
     }
 }
 
+/// Who has the page. Once hands take it, the eyes get it back only after a rest and a look at the middle:
+/// eyes that were low all along would otherwise pull again between two swipes.
+struct Yield {
+    private var until = 0.0, handed = false
+    /// `hands`: seconds since the page was scrolled by hand, and since anything else was touched.
+    mutating func eyes(scrolled: Double, touched: Double, down: Double?, at now: Double) -> Bool {
+        if scrolled < 0.3 { (until, handed) = (now + 4, true) } else if touched < 0.3 { (until, handed) = (max(until, now + 1.5), true) }
+        guard handed else { return true }
+        if now >= until, let down, abs(down) < 0.2 { handed = false }
+        return !handed
+    }
+}
+
 final class EyeCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
     enum Sight { case eyes(Eyes), hidden(Eyes), nobody }  // Hidden: a face, but not its eyes
     private let session = AVCaptureSession(), queue = DispatchQueue(label: "eyes", qos: .userInitiated)
