@@ -80,9 +80,10 @@ struct Creep {
 /// eyes that were low all along would otherwise pull again between two swipes.
 struct Yield {
     private var until = 0.0, handed = false
-    /// `hands`: seconds since the page was scrolled by hand, and since anything else was touched.
+    /// macOS counts these in half seconds and never says less than 0.5, so anything nearer than 0.6 is now.
+    /// `scrolled` and `touched`: seconds since the page was scrolled by hand, and since anything else was touched.
     mutating func eyes(scrolled: Double, touched: Double, down: Double?, at now: Double) -> Bool {
-        if scrolled < 0.3 { (until, handed) = (now + 4, true) } else if touched < 0.3 { (until, handed) = (max(until, now + 1.5), true) }
+        if scrolled < 0.6 { (until, handed) = (now + 4, true) } else if touched < 0.6 { (until, handed) = (max(until, now + 1.5), true) }
         guard handed else { return true }
         if now >= until, let down, abs(down) < 0.2 { handed = false }
         return !handed

@@ -10,7 +10,7 @@ import AppKit
     var problem: (String) -> Void = { _ in }
     var busy: () -> Bool = { false }  // A task is running: it does its own scrolling
     private let camera = EyeCamera()
-    private var guess = Guess(), creep = Creep(), owner = Yield(), carry = 0.0, target = Double?.none, seenAt = 0.0, holdAt = 0.0
+    private var guess = Guess(), creep = Creep(), owner = Yield(), watch: Any?, scrolledAt = 0.0, carry = 0.0, target = Double?.none, seenAt = 0.0, holdAt = 0.0
     private var glances: [(at: Double, where: Glance)] = [], turn = 0
     private var timer: Timer?
     private let motion = HeadMotion()
@@ -23,7 +23,7 @@ import AppKit
     func follow() {
         turn += 1
         let now = turn, wanted = isOn(.scroll) || isOn(.contact) || lookForNods
-        if !isOn(.scroll) { timer?.invalidate(); timer = nil }
+        if !isOn(.scroll) { timer?.invalidate(); timer = nil; watch.map(NSEvent.removeMonitor); watch = nil }
         guard wanted else { camera.stop(); (glances, target) = ([], nil); return }
         camera.seen = { [weak self] in self?.see($0) }
         Task {
@@ -34,6 +34,11 @@ import AppKit
                 return problem(why)
             }
             if isOn(.scroll), timer == nil {
+                // The system's own count of idle time comes half a second late, long enough to feel like a fight
+                watch = NSEvent.addGlobalMonitorForEvents(matching: [.scrollWheel]) { e in
+                    guard e.cgEvent?.getIntegerValueField(.eventSourceUserData) != Hands.tag else { return }
+                    MainActor.assumeIsolated { Gaze.shared.scrolledAt = Date().timeIntervalSince1970 }
+                }
                 timer = Timer.scheduledTimer(withTimeInterval: 1 / 60, repeats: true) { _ in MainActor.assumeIsolated { Gaze.shared.move() } }
             }
         }
@@ -67,7 +72,7 @@ import AppKit
     private func log(_ s: EyeCamera.Sight, at now: Double) {
         guard let dir = UserDefaults.standard.string(forKey: "gazeLog") else { return }
         let (kind, e): (String, Eyes?) = switch s { case .eyes(let e): ("eyes", e); case .hidden(let e): ("hidden", e); case .nobody: ("nobody", nil) }
-        lines.append(Line(t: now, kind: kind, eyes: e, down: guess.down, speed: creep.speed, wheel: CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .scrollWheel), wide: camera.view.width, tall: camera.view.height))
+        lines.append(Line(t: now, kind: kind, eyes: e, down: guess.down, speed: creep.speed, wheel: min(now - scrolledAt, CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .scrollWheel)), wide: camera.view.width, tall: camera.view.height))
         if lines.count % 75 == 0 { try? JSONEncoder().encode(lines).write(to: URL(fileURLWithPath: dir).appendingPathComponent("live-\(Int(lines[0].t)).json")) }
         if lines.count > 9000 { lines = [] }  // Ten minutes a file
     }
@@ -116,7 +121,7 @@ import AppKit
         let now = Date().timeIntervalSince1970
         func idle(_ t: CGEventType) -> Double { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: t) }
         let touched = [.keyDown, .leftMouseDown, .rightMouseDown, .mouseMoved, .leftMouseDragged].map(idle).min()!
-        let eyes = owner.eyes(scrolled: idle(.scrollWheel), touched: touched, down: target, at: now)
+        let eyes = owner.eyes(scrolled: min(now - scrolledAt, idle(.scrollWheel)), touched: touched, down: target, at: now)
         guard eyes else { (creep, carry) = (Creep(), 0); return }  // At once, with no coasting
         let free = !busy() && now - max(seenAt, holdAt) < 0.25
         carry += creep.step(down: free ? target : nil, at: now)

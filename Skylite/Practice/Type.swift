@@ -127,7 +127,8 @@ extension Practice {
             for f in 0..<1200 {
                 let t = Double(f) / 60, swiping = t >= 2 && t < 10, d = t < 15 ? 1.0 : t < 16 ? 0.0 : 1.0
                 let since = t < 2 ? 99 : swiping ? (t - 2).truncatingRemainder(dividingBy: 2) : t - 8
-                let on = turn.eyes(scrolled: since, touched: 99, down: d, at: 1000 + t)
+                let on = turn.eyes(scrolled: max(0.5, since), touched: 99,  // As late as macOS tells it
+                                    down: d, at: 1000 + t)
                 if swiping, on { fought = true }
                 if t >= 10, t < 15, on { early = true }
                 if t > 16, on { back = true }
