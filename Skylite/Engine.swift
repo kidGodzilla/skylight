@@ -1,5 +1,4 @@
 import AppKit
-import FluidAudio
 
 /// One size of the vision model. All three see images; smaller ones need less memory and make more mistakes.
 struct Pack: Equatable, Identifiable {
@@ -74,14 +73,19 @@ struct Pack: Equatable, Identifiable {
 
     @Published private(set) var state = State.idle
     private var picked = false
+    private(set) var hasSharedOffer = false
     private var server: Process?, puller: Process?
     private var work: Task<Void, Never>?
     private var tries = 0
     private let ownPort: Int
 
     private let alone: Bool  // Don't look for a server someone else started
+    private let sharedProbe: ([String]) async -> SharedQwen.Offer
 
-    init(ownPort: Int = 12399, alone: Bool = false) { (self.ownPort, self.alone) = (ownPort, alone) }
+    init(ownPort: Int = 12399, alone: Bool = false,
+         sharedProbe: @escaping ([String]) async -> SharedQwen.Offer = { await SharedQwen.probe(supported: $0) }) {
+        (self.ownPort, self.alone, self.sharedProbe) = (ownPort, alone, sharedProbe)
+    }
 
     /// The copy inside the app, or Homebrew's when running from Xcode.
     nonisolated static var tool: URL? {
@@ -95,8 +99,32 @@ struct Pack: Equatable, Identifiable {
         start()
     }
 
+    /// Once selected, a temporarily unavailable proxy never causes a local
+    /// server start or download during this app session.
+    @discardableResult
+    func preferShared() async -> Bool {
+        guard !alone, server == nil, puller == nil else { return false }
+        let offer = await sharedProbe(Pack.all.map(\.repo))
+        guard !Task.isCancelled else { return true }
+        switch offer {
+        case .available(let model):
+            guard let pack = Pack.all.first(where: { $0.repo == model }) else { return false }
+            hasSharedOffer = true
+            (Self.base, Self.pack) = (SharedQwen.base, pack)
+            state = .ready
+        case .needsUpgrade:
+            hasSharedOffer = true
+            state = .failed("Update Local Models to connect to shared Qwen 4.")
+        case .absent:
+            guard hasSharedOffer else { return false }
+            state = .failed("Shared Qwen 4 is unavailable. Open Local Models and try again.")
+        }
+        return true
+    }
+
     var isReady: Bool { state == .ready }
     func waitUntilReady() async throws {
+        if hasSharedOffer { await preferShared() }
         while state != .ready {
             if case .failed(let why) = state { throw ModelError(why) }
             if state == .missing { throw ModelError("The model isn't downloaded yet") }
@@ -110,6 +138,7 @@ struct Pack: Equatable, Identifiable {
         guard work == nil, state != .ready else { return }
         work = Task {
             defer { work = nil }
+            if await preferShared() { return }
             if !alone, let running = await Self.answers(URL(string: "http://localhost:12345")!) {
                 (Self.base, Self.pack) = (URL(string: "http://localhost:12345")!, running)
                 state = .ready
@@ -176,7 +205,11 @@ struct Pack: Equatable, Identifiable {
         state = .idle
     }
 
-    func retry() { tries = 0; if case .failed = state { state = .idle }; Self.pack.downloaded ? start() : download() }
+    func retry() {
+        tries = 0
+        if case .failed = state { state = .idle }
+        if hasSharedOffer || Self.pack.downloaded { start() } else { download() }
+    }
 
     private nonisolated static func answers(_ base: URL) async -> Pack? {
         var r = URLRequest(url: base.appendingPathComponent("v1/models"), timeoutInterval: 2)
@@ -196,7 +229,7 @@ struct Pack: Equatable, Identifiable {
     /// Has the model read the openings now, so real requests that begin with the same bytes skip them.
     /// Happens by itself once the model is ready. Cheap to repeat, so call it again when the user starts to speak or type: it wakes the GPU too.
     static func warm() {
-        guard warming == nil else { return }
+        guard warming == nil, base != SharedQwen.base else { return }
         warming = Task {
             for o in openings() {
                 var r = URLRequest(url: base.appendingPathComponent("v1/chat/completions"), timeoutInterval: 20)
@@ -213,11 +246,17 @@ struct Pack: Equatable, Identifiable {
     /// Picks up where it left off. The size on disk is the progress, so this holds whatever the tool prints.
     func download() {
         guard work == nil, puller == nil else { return }
-        guard let tool = Self.tool else { return state = .failed("Part of Skylight is missing. Install it again.") }
-        let pack = Self.pack
-        picked = true
-        state = .downloading(done: 0, total: pack.bytes, perSecond: 0)
         work = Task {
+            state = .starting
+            if await preferShared() { work = nil; return }
+            guard !Task.isCancelled else { work = nil; return }
+            guard let tool = Self.tool else {
+                work = nil
+                return state = .failed("Part of Skylight is missing. Install it again.")
+            }
+            let pack = Self.pack
+            picked = true
+            state = .downloading(done: 0, total: pack.bytes, perSecond: 0)
             let p = Process(), out = Pipe(), tail = Tail()
             p.executableURL = tool
             p.arguments = ["pull", pack.repo]

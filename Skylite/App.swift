@@ -28,7 +28,13 @@ import SwiftUI
         NSApp.mainMenu = Self.menus()
         let snapshots = args.firstIndex(of: "--snapshot").flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil }
         let isDemo = args.contains("--demo") || snapshots != nil
-        guard isDemo else { return Setup.needed ? showSetup() : begin(openDemo: false) }
+        guard isDemo else {
+            Task {
+                await Engine.shared.preferShared()
+                if Setup.needed { showSetup() } else { begin(openDemo: false) }
+            }
+            return
+        }
         Demo.forgetSettings()
         agent = Agent(demo: true)
         sky = Sky(agent: agent)

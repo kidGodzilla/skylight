@@ -42,7 +42,7 @@ import FluidAudio
     /// Something it can't work without is gone, such as a permission turned off later.
     static var needed: Bool {
         !finished || !CGPreflightScreenCaptureAccess() || !mayControl || AVCaptureDevice.authorizationStatus(for: .audio) != .authorized
-            || Pack.best()?.downloaded != true || !AsrModels.modelsExist(at: AsrModels.defaultCacheDirectory(for: .v2), version: .v2)
+            || (!Engine.shared.hasSharedOffer && Pack.best()?.downloaded != true) || !AsrModels.modelsExist(at: AsrModels.defaultCacheDirectory(for: .v2), version: .v2)
     }
 
     init(engine: Engine = .shared) {
@@ -87,6 +87,10 @@ import FluidAudio
     private func checkMac() {
         let memory = Pack.installedMemory
         guard ProcessInfo.processInfo.isOperatingSystemAtLeast(.init(majorVersion: 26, minorVersion: 2, patchVersion: 0)) else { blocker = "Skylight needs macOS 26.2 or later."; return }
+        if engine.hasSharedOffer {
+            pack = Engine.pack
+            return
+        }
         guard let best = Pack.best() else { blocker = "Skylight needs 24 GB of memory. This Mac has \(memory) GB."; return }
         use(best)
         let free = (try? FileManager.default.homeDirectoryForCurrentUser.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage ?? .max

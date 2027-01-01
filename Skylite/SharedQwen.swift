@@ -1,0 +1,44 @@
+import Foundation
+
+enum SharedQwen {
+    static let base = URL(string: "http://127.0.0.1:4000")!
+    enum Offer: Equatable {
+        case absent, needsUpgrade, available(String)
+    }
+
+    // Listing is side-effect free. A cold model is available for the first
+    // request even though its weights have not been loaded yet.
+    static func offer(data: Data, status: Int, supported: [String]) -> Offer {
+        guard status == 200,
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              object["server"] as? String == "local-models",
+              let rows = object["data"] as? [[String: Any]] else { return .absent }
+        for row in rows {
+            guard row["owned_by"] as? String == "sushi",
+                  let upstream = row["upstream_model"] as? String,
+                  let match = supported.first(where: { $0.caseInsensitiveCompare(upstream) == .orderedSame }),
+                  ["ready", "loading", "unloaded"].contains(row["state"] as? String ?? "") else { continue }
+            return .available(match)
+        }
+        // Old proxies advertised only the alias. Suppress local downloads,
+        // but don't send screen-derived prompts to an unrecognized launcher.
+        return rows.contains { $0["id"] as? String == "qwen4-35b" } ? .needsUpgrade : .absent
+    }
+
+    static func probe(supported: [String], session: URLSession = localSession) async -> Offer {
+        var request = URLRequest(url: base.appendingPathComponent("v1/models"), timeoutInterval: 2)
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        guard let (bytes, response) = try? await session.data(for: request),
+              let http = response as? HTTPURLResponse, http.url == request.url else { return .absent }
+        return offer(data: bytes, status: http.statusCode, supported: supported)
+    }
+
+    private final class NoRedirects: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+            completionHandler(nil)
+        }
+    }
+
+    static let localSession = URLSession(configuration: .ephemeral, delegate: NoRedirects(), delegateQueue: nil)
+}

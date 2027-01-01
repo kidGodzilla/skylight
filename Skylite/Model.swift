@@ -650,7 +650,8 @@ struct Model {
     }
 
     private func ask(_ text: String, after scene: String? = nil, jpegs: [Data] = [], system: String? = nil, schema: String, strict: Bool = false, fits: @MainActor (String) -> Bool = { (try? JSONSerialization.jsonObject(with: Data($0.utf8))) != nil }, again: @MainActor () -> Void = {}, heard: @MainActor (String) -> Void = { _ in }) async throws -> (text: String, firstToken: Double) {
-        var req = URLRequest(url: url, timeoutInterval: 60)
+        let shared = url == SharedQwen.base.appendingPathComponent("v1/chat/completions")
+        var req = URLRequest(url: url, timeoutInterval: shared ? 210 : 60)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try body(system ?? Self.system(tools: tools), scene.map { [["type": "text", "text": $0]] + Self.pictures(jpegs) + [["type": "text", "text": text]] } ?? [["type": "text", "text": text]] + Self.pictures(jpegs), schema: schema, strict: strict)
@@ -658,7 +659,8 @@ struct Model {
         let start = Date()
         var first: Double?
         var out = "", thought = 0, thinking: Double?, thoughts = ""
-        let (lines, response) = try await URLSession.shared.bytes(for: req)
+        let session = shared ? SharedQwen.localSession : URLSession.shared
+        let (lines, response) = try await session.bytes(for: req)
         if let code = (response as? HTTPURLResponse)?.statusCode, code != 200 {
             var detail = ""
             for try await l in lines.lines { detail += l }
