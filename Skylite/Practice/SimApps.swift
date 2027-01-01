@@ -23,7 +23,8 @@ final class Mail: SimApp {
         Message(from: "You", subject: "Friday plan", body: "Draft to Kate.", folder: "Drafts"),
         Message(from: "You", subject: "Invoice", body: "Sent to Alex.", folder: "Sent"),
     ]
-    var folder = "Inbox", selected: Int?, top = 0
+    var folder = "Inbox", top = 0, chosen: [Int] = [], single = false  // `single`: a list that ignores cmd, as some apps have
+    var selected: Int? { get { chosen.last } set { chosen = newValue.map { [$0] } ?? [] } }
     var outbox: [Sent] = []
     override var title: String { folder }
     init() { super.init("Mail", r(60, 60, 1120, 640)) }
@@ -38,9 +39,10 @@ final class Mail: SimApp {
             e.append(El(id: "f:" + f, kind: .row, label: f, frame: r(12, 90 + Double(i) * 34, 160, 30), on: f == folder))
         }
         for (n, i) in rows.dropFirst(top).prefix(9).enumerated() {
-            e.append(El(id: "m:\(i)", kind: .row, label: "\(messages[i].from) — \(messages[i].subject)", frame: r(190, 90 + Double(n) * 58, 350, 52), on: i == selected))
+            e.append(El(id: "m:\(i)", kind: .row, label: "\(messages[i].from) — \(messages[i].subject)", frame: r(190, 90 + Double(n) * 58, 350, 52), on: chosen.contains(i)))
         }
-        if let s = selected, messages[s].folder == folder {
+        if chosen.count > 1 { e.append(El(id: "many", kind: .text, label: "\(chosen.count) messages selected", frame: r(700, 340, 300, 22))) }
+        else if let s = selected, messages[s].folder == folder {
             e.append(El(id: "from", kind: .text, label: "From: \(messages[s].from)", frame: r(570, 96, 500, 22)))
             e.append(El(id: "subj", kind: .text, label: "Subject: \(messages[s].subject)", frame: r(570, 124, 500, 22)))
             e.append(El(id: "body", kind: .text, label: messages[s].body, frame: r(570, 164, 500, 200)))
@@ -51,14 +53,18 @@ final class Mail: SimApp {
         let n = rows.count
         return n > 9 ? [("Messages", Labels.more(above: Double(top) * 58, below: Double(n - top - 9) * 58) + "; " + Labels.whole(n), r(190, 90, 350, 522))] : []
     }
-    private func move(to f: String) { if let s = selected { messages[s].folder = f; selected = nil } }
+    private func move(to f: String) { for s in chosen { messages[s].folder = f }; chosen = [] }
     private func compose(to: String = "", subject: String = "") {
         let c = Compose(self, to: to, subject: subject); sim.add(c)
     }
     override func click(_ id: String, count: Int, right: Bool) {
         focus = nil
         if id.hasPrefix("f:") { (folder, selected, top) = (String(id.dropFirst(2)), nil, 0) }
-        if id.hasPrefix("m:") { selected = Int(id.dropFirst(2)) }
+        if id.hasPrefix("m:"), let i = Int(id.dropFirst(2)) {
+            if !single, held == .maskCommand { if let at = chosen.firstIndex(of: i) { chosen.remove(at: at) } else { chosen.append(i) } }
+            else if !single, held == .maskShift, let s = selected, let a = rows.firstIndex(of: s), let b = rows.firstIndex(of: i) { chosen = Array(rows[min(a, b)...max(a, b)]) }
+            else { selected = i }
+        }
         switch id {
         case "new": compose()
         case "reply": if let s = selected { compose(to: messages[s].from, subject: "Re: " + messages[s].subject) }
@@ -72,6 +78,7 @@ final class Mail: SimApp {
         case "cmd+n": compose()
         case "cmd+r": click("reply", count: 1, right: false)
         case "delete", "cmd+delete": move(to: "Trash")
+        case "cmd+a": if !single { chosen = rows }
         case "up", "down":
             let l = rows; let at = selected.flatMap { l.firstIndex(of: $0) }
             let n = (at ?? -1) + (k == "down" ? 1 : -1); if l.indices.contains(n) { selected = l[n] }

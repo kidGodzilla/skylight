@@ -36,6 +36,7 @@ struct El {
     func els() -> [El] { [] }
     /// Lists with more in them than shows, as accessibility reports them.
     func areas() -> [(label: String, more: String, frame: CGRect)] { [] }
+    var held: CGEventFlags = []  // Keys down during the click being handled
     func click(_ id: String, count: Int, right: Bool) {}
     func text(_ s: String) {}
     func key(_ combo: String) {}
@@ -112,7 +113,7 @@ struct El {
             return CGPoint(x: Double(x) / 1000 * size.width, y: Double(y) / 1000 * size.height)
         }
         switch a.action {
-        case .click: click(try at(), 1, false)
+        case .click: click(try at(), 1, false, a.held)
         case .double_click: click(try at(), 2, false)
         case .right_click: click(try at(), 1, true)
         case .type:
@@ -164,7 +165,7 @@ struct El {
         return note
     }
 
-    private func click(_ p: CGPoint, _ count: Int, _ right: Bool) {
+    private func click(_ p: CGPoint, _ count: Int, _ right: Bool, _ held: CGEventFlags = []) {
         guard let w = visible.first(where: { $0.frame.contains(p) }) else { return }
         // `--lost-clicks`: a click on a window at the back only brings it forward, as many Mac apps do.
         if visible.first !== w, CommandLine.arguments.contains("--lost-clicks") { return raise(w) }
@@ -175,7 +176,9 @@ struct El {
             return
         }
         if count == 2, q.y < 30 { return w.big.toggle() }
+        w.held = held
         w.tap(q, count: count, right: right)
+        w.held = []
     }
 
     private func key(_ k: String) {

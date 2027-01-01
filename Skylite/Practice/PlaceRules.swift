@@ -34,6 +34,14 @@ extension Practice {
         sounds("what do you think about the weather today", nil)
         sounds("curious why you picked gmail specifically", nil)
         sounds("Reply to Theo and say thanks for the photos", nil)
+        func unseen(_ t: String, _ want: String?) { let got = Sounds.unseen(t, names: near.filter { !$0.hasPrefix("Priya") }); check("\(t) leaves \(want ?? "nothing") to look for, not \(got ?? "nothing")", got == want) }
+        unseen("Archive the male from pre a.", "pre a")
+        unseen("Open the email from Priya.", "Priya")
+        unseen("Archive the one from Marcus and reply to Theo", "Marcus")
+        unseen("Archive the email from Sam Ortiz", nil)
+        unseen("Delete the email from Jim.", nil)
+        unseen("Archive everything from last week", nil)
+        unseen("what do you think about the weather today", nil)
         print("PLACES \(all - wrong) of \(all)")
     }
 }

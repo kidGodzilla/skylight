@@ -1,3 +1,4 @@
+import CoreGraphics
 import AVFoundation
 
 /// Pretend calendar, reminders, contacts, files and shortcuts, answering the way the real tools do.
@@ -232,6 +233,15 @@ extension Practice {
             check("the place beats a label elsewhere", click(318, 352).settled(among: [at(0.297, 0.196, "text")]).id == nil && click(318, 352).settled(among: [at(0.297, 0.196, "text")]).target == "STOCK")
             check("a label that was meant", click(298, 197).settled(among: [at(0.297, 0.196, "text")]).id == 1 && click(nil, nil).settled(among: [at(0.297, 0.196, "text")]).id == 1)
             check("a label is no thing in a picture", click(nil, nil).settled(among: [at(0.297, 0.196, "text")], drawn: true).id == nil && click(nil, nil).settled(among: [at(0.297, 0.196, "button")], drawn: true).id == 1)
+            func press(_ t: String?) -> Action { Action(left: "", action: .click, target: "", id: 1, risky: false, text: t) }
+            check("held keys", press("cmd").held == .maskCommand && press("Shift").held == .maskShift && press("cmd+click").held == .maskCommand && press(nil).held == [] && press("command line").held == [])
+            func rows(_ on: Set<String>) -> [Control] { ["Gym", "Priya", "Theo"].enumerated().map { Control(role: "row", label: $1, value: on.contains($1) ? "selected" : "", frame: CGRect(x: 0, y: Double($0) * 50, width: 300, height: 50)) } }
+            let gym = rows([])[0]
+            check("the wrong row was selected", Agent.mischosen(press(nil), gym, from: rows(["Theo"]), to: rows(["Priya"])) != nil && Agent.mischosen(press("cmd"), gym, from: rows([]), to: rows(["Priya"])) != nil)
+            let all = Action(left: "", action: .key, target: "", risky: false, text: "cmd+a")
+            check("select all", Agent.mischosen(all, nil, from: rows(["Theo"]), to: rows(["Theo"])) != nil && Agent.mischosen(all, nil, from: rows(["Theo"]), to: rows(["Theo", "Gym", "Priya"])) == nil && Agent.mischosen(all, nil, from: [], to: []) == nil)
+            check("a list that keeps one", Agent.mischosen(press("cmd"), gym, from: rows(["Theo"]), to: rows(["Gym"])) != nil)
+            check("the right row was selected", Agent.mischosen(press(nil), gym, from: rows(["Theo"]), to: rows(["Gym"])) == nil && Agent.mischosen(press("cmd"), gym, from: rows(["Theo"]), to: rows(["Theo", "Gym"])) == nil && Agent.mischosen(press("cmd"), gym, from: rows(["Theo", "Gym"]), to: rows(["Theo"])) == nil && Agent.mischosen(press(nil), gym, from: rows([]), to: rows([])) == nil)
             check("a button keeps its number", click(318, 352).settled(among: [at(0.297, 0.196, "button")]).id == 1)
         }
         check("no date in words", DateBox.read("as soon as possible").isEmpty)

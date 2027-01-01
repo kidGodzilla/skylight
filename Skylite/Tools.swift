@@ -29,7 +29,7 @@ enum Tool: String, Codable, CaseIterable {
     /// Shown only with a request about being heard. In front of every request, two lines like these made it think longer about all of them.
     static func hint(for task: String) -> String {
         guard task.range(of: #"\b(listen(s|ing)?|hear(s|ing)?|overhear|eavesdrop(ping)?|privacy|private(ly)?|mic|microphone)\b"#, options: [.regularExpression, .caseInsensitive]) != nil else { return "" }
-        return "If this asks for privacy, or for you not to listen, it is about your microphone, not about windows: use tool system with text \"stop listening\". Only saying you will does nothing. The mic then stays on just for your name, so say: \"I'll only listen for “Hey Skylight” now.\"\n"
+        return "If this asks for privacy, or for you not to listen, it is about your microphone, not about windows: use tool system with text \"stop listening\", and leave windows and the screen alone. Only saying you will does nothing. The mic then stays on just for your name, so say: \"I'll only listen for “Hey Skylight” now.\"\n"
     }
 }
 

@@ -14,7 +14,7 @@ enum Hands {
 
     static func perform(_ a: Action) async throws -> String? {
         switch a.action {
-        case .click: try await click(try point(a))
+        case .click: try await click(try point(a), held: a.held)
         case .double_click: try await click(try point(a), count: 2)
         case .right_click: try await click(try point(a), right: true)
         case .type: try await type(a.text ?? "")
@@ -57,21 +57,21 @@ enum Hands {
         return ids.prefix(Int(n)).map(CGDisplayBounds)
     }
 
-    private static func mouse(_ t: CGEventType, _ p: CGPoint, button: CGMouseButton = .left, count: Int = 1) {
+    private static func mouse(_ t: CGEventType, _ p: CGPoint, button: CGMouseButton = .left, count: Int = 1, held: CGEventFlags = []) {
         let p = clear(p, of: displays)
         let e = CGEvent(mouseEventSource: nil, mouseType: t, mouseCursorPosition: p, mouseButton: button)
-        e?.flags = []
+        e?.flags = held
         if t != .mouseMoved { e?.setIntegerValueField(.mouseEventClickState, value: Int64(count)) }
         post(e)
     }
 
-    static func click(_ p: CGPoint, count: Int = 1, right: Bool = false) async throws {
+    static func click(_ p: CGPoint, count: Int = 1, right: Bool = false, held: CGEventFlags = []) async throws {
         if !Outside.boxes().contains(where: { $0.frame.contains(p) }) { try await Desk.bringForward(at: p) }  // Bringing up what is under an open menu would close it
         mouse(.mouseMoved, p)
         try await Task.sleep(for: .milliseconds(20))
         for n in 1...count {
-            mouse(right ? .rightMouseDown : .leftMouseDown, p, button: right ? .right : .left, count: n)
-            mouse(right ? .rightMouseUp : .leftMouseUp, p, button: right ? .right : .left, count: n)
+            mouse(right ? .rightMouseDown : .leftMouseDown, p, button: right ? .right : .left, count: n, held: held)
+            mouse(right ? .rightMouseUp : .leftMouseUp, p, button: right ? .right : .left, count: n, held: held)
         }
     }
 
@@ -160,7 +160,7 @@ enum Hands {
 
 /// The last resort: a pointer and a keyboard. The practice windows bring their own.
 @MainActor protocol Touch {
-    func click(_ p: CGPoint, count: Int, right: Bool) async throws
+    func click(_ p: CGPoint, count: Int, right: Bool, held: CGEventFlags) async throws
     func type(_ text: String, slowly: Bool) async throws
     func key(_ combo: String) throws
     func wheel(at p: CGPoint, by pixels: Int)
@@ -168,8 +168,12 @@ enum Hands {
     var opensMenus: Bool { get }
 }
 
+extension Touch {
+    func click(_ p: CGPoint, count: Int, right: Bool) async throws { try await click(p, count: count, right: right, held: []) }
+}
+
 struct RealTouch: Touch {
-    func click(_ p: CGPoint, count: Int, right: Bool) async throws { try await Hands.click(p, count: count, right: right) }
+    func click(_ p: CGPoint, count: Int, right: Bool, held: CGEventFlags) async throws { try await Hands.click(p, count: count, right: right, held: held) }
     func type(_ text: String, slowly: Bool) async throws { try await Hands.type(text, gap: slowly ? 0.008 : 0.001) }
     func key(_ combo: String) throws { try Hands.key(combo) }
     func wheel(at p: CGPoint, by pixels: Int) { Hands.wheel(at: p, by: pixels) }
@@ -407,7 +411,7 @@ struct RealTouch: Touch {
             try touch.key(a.text ?? "")
             out = Outcome(proof: .unknown, note: "pressed \(a.text ?? "")", mouse: true)
         default:
-            if again { out = try await click(t) } else {
+            if !a.held.isEmpty { out = try await extend(t, a.held) } else if again { out = try await click(t) } else {
                 switch c.role {
                 case "field": out = try await enter(t)
                 case "row": out = try await select(t)
@@ -459,7 +463,7 @@ struct RealTouch: Touch {
     private func perform(_ a: Action) async throws -> String? {
         try Task.checkCancellation()
         switch a.action {
-        case .click: try await touch.click(Hands.point(a), count: 1, right: false)
+        case .click: try await touch.click(Hands.point(a), count: 1, right: false, held: a.held)
         case .double_click: try await touch.click(Hands.point(a), count: 2, right: false)
         case .right_click: try await touch.click(Hands.point(a), count: 1, right: true)
         case .type: try await touch.type(a.text ?? "", slowly: false)
@@ -582,6 +586,16 @@ struct RealTouch: Touch {
         guard t.actions.contains(kAXShowMenuAction) else { return try await click(t, right: true) }
         let out = try await press(t, kAXShowMenuAction, verb: "opened the menu of")
         return out.proof == .nothing ? try await click(t, right: true) : out
+    }
+
+    /// Adds to what is selected, or takes from it. Only a real click with the key held does that everywhere.
+    private func extend(_ t: Target, _ held: CGEventFlags) async throws -> Outcome {
+        let e = t.e
+        func on() -> Bool { AX.flag(e, kAXSelectedAttribute) == true }
+        let was = await AX.run(t.pid, on)
+        try await touch.click(middle(t), count: 1, right: false, held: held)
+        if await wait(t.pid, 0.25, { on() != was }) { return Outcome(proof: .confirmed, note: was ? "\(t.name) is no longer selected" : "\(t.name) is selected too", mouse: true) }
+        return Outcome(proof: .unknown, note: "clicked \(t.name) with \(held.contains(.maskShift) ? "shift" : "cmd") held", mouse: true)
     }
 
     private func select(_ t: Target) async throws -> Outcome {

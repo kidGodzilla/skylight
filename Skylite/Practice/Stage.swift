@@ -114,7 +114,7 @@ import WebKit
         if let c, c.role == "menu button", a.action == .fill, let w = shown.first, w.web != nil, let o = try await pick(a.text ?? "", c, in: w) { return o }
         if let c, c.element != nil, ![.window, .open_app, .use, .wait].contains(a.action) { return try await reach.act(a, on: Self.move(c, 1)) }
         switch a.action {
-        case .click, .double_click: try await touch.click(at(), count: a.action == .click ? 1 : 2, right: false)
+        case .click, .double_click: try await touch.click(at(), count: a.action == .click ? 1 : 2, right: false, held: a.held)
         case .fill:
             try await touch.click(at(), count: 1, right: false)
             try await Task.sleep(for: .milliseconds(40))
@@ -275,19 +275,19 @@ struct StageTouch: Touch {
         let x = w.attachedSheet as? StageWindow ?? w, top = NSScreen.screens.first?.frame.maxY ?? 0
         return (x, x.convertPoint(fromScreen: CGPoint(x: p.x, y: top - p.y)))
     }
-    private func mouse(_ t: NSEvent.EventType, _ w: NSWindow, _ p: CGPoint, _ n: Int = 1) -> NSEvent? {
-        NSEvent.mouseEvent(with: t, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: n, pressure: t == .leftMouseUp ? 0 : 1)
+    private func mouse(_ t: NSEvent.EventType, _ w: NSWindow, _ p: CGPoint, _ n: Int = 1, _ held: CGEventFlags = []) -> NSEvent? {
+        NSEvent.mouseEvent(with: t, location: p, modifierFlags: NSEvent.ModifierFlags(rawValue: UInt(held.rawValue)), timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: n, pressure: t == .leftMouseUp ? 0 : 1)
     }
 
-    func click(_ p: CGPoint, count: Int, right: Bool) async throws {
+    func click(_ p: CGPoint, count: Int, right: Bool, held: CGEventFlags) async throws {
         guard !right else { throw ModelError("menus don't open in practice windows") }
         let (w, q) = try hit(p)
         if w.contentView?.superview?.hitTest(w.contentView!.superview!.convert(q, from: nil)) is NSPopUpButton { throw ModelError("menus don't open in practice windows. Use fill with the name of the option") }
         for n in 1...count {
             // Buttons follow the pointer in a loop of their own until it is let go, so that has to be waiting already.
-            if w.web == nil, let up = mouse(.leftMouseUp, w, q, n) { NSApp.postEvent(up, atStart: false) }
-            if let down = mouse(.leftMouseDown, w, q, n) { w.sendEvent(down) }
-            if w.web != nil, let up = mouse(.leftMouseUp, w, q, n) { w.sendEvent(up) }
+            if w.web == nil, let up = mouse(.leftMouseUp, w, q, n, held) { NSApp.postEvent(up, atStart: false) }
+            if let down = mouse(.leftMouseDown, w, q, n, held) { w.sendEvent(down) }
+            if w.web != nil, let up = mouse(.leftMouseUp, w, q, n, held) { w.sendEvent(up) }
         }
         try await Task.sleep(for: .milliseconds(10))
     }
@@ -820,7 +820,7 @@ let blank = [await one("field", "Start")?.value, await one("field", "Alarm")?.va
         struct NoTouch: Touch {
             var opensMenus: Bool { false }
             let no = ModelError("that would need the real pointer or keyboard")
-            func click(_ p: CGPoint, count: Int, right: Bool) async throws { throw no }
+            func click(_ p: CGPoint, count: Int, right: Bool, held: CGEventFlags) async throws { throw no }
             func type(_ text: String, slowly: Bool) async throws { throw no }
             func key(_ combo: String) throws { throw no }
             func wheel(at p: CGPoint, by pixels: Int) {}
