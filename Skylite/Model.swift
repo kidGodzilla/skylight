@@ -454,6 +454,7 @@ struct Model {
 
     /// Has the server read the screen now. The answer is thrown away.
     func prime(earlier: [Turn], window: String, windows: [String], minimized: [String], controls: [Control], jpeg: Data?) async {
+        guard !Engine.isOff, url != SharedQwen.base.appendingPathComponent("v1/chat/completions") else { return }
         var r = URLRequest(url: url, timeoutInterval: 20)
         r.httpMethod = "POST"
         r.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -585,13 +586,13 @@ struct Model {
     """
 
     /// Whether something overheard was meant for us. Words only, so it is quick.
-    func isForUs(_ words: String, doing: String?, question: String?, earlier: [Turn], overheard: [String]) async throws -> Bool {
+    func isForUs(_ words: String, doing: String?, question: String?, earlier: [Turn], overheard: [String], away: Bool = false) async throws -> Bool {
         struct Answer: Codable { var for_assistant: Bool }
         let (out, _) = try await ask("""
         The assistant is \(question.map { "waiting for an answer to its question: “\($0)”" } ?? doing.map { "busy with: \($0)" } ?? "idle").
         Its last requests: \(earlier.isEmpty ? "none" : earlier.suffix(3).map { "“\($0.request)”" }.joined(separator: "; "))
         Heard just before and ignored: \(overheard.isEmpty ? "nothing" : overheard.map { "“\($0)”" }.joined(separator: " "))
-        Newest words: “\(words)”
+        \(away ? "The user was turned away from the screen while saying this, as if to someone else in the room.\n" : "")Newest words: “\(words)”
         """, system: Self.listener, schema: Self.listenerSchema)
         return try JSONDecoder().decode(Answer.self, from: Data(out.utf8)).for_assistant
     }
@@ -649,8 +650,27 @@ struct Model {
         return Data(json.replacingOccurrences(of: "\"schema\":\"@SCHEMA@\"", with: "\"schema\":" + schema).utf8)
     }
 
-    private func ask(_ text: String, after scene: String? = nil, jpegs: [Data] = [], system: String? = nil, schema: String, strict: Bool = false, fits: @MainActor (String) -> Bool = { (try? JSONSerialization.jsonObject(with: Data($0.utf8))) != nil }, again: @MainActor () -> Void = {}, heard: @MainActor (String) -> Void = { _ in }) async throws -> (text: String, firstToken: Double) {
+    @MainActor private func ask(_ text: String, after scene: String? = nil, jpegs: [Data] = [], system: String? = nil, schema: String, strict: Bool = false, fits: @MainActor (String) -> Bool = { (try? JSONSerialization.jsonObject(with: Data($0.utf8))) != nil }, again: @MainActor () -> Void = {}, heard: @MainActor (String) -> Void = { _ in }, generation: UUID? = nil) async throws -> (text: String, firstToken: Double) {
         let shared = url == SharedQwen.base.appendingPathComponent("v1/chat/completions")
+        if shared && Engine.isOff { throw ModelError("Local AI is off. Turn it on in Settings.") }
+        if shared, generation == nil {
+            let current = LocalAIWork.generation
+            return try await withoutActuallyEscaping(fits) { fits in
+                try await withoutActuallyEscaping(again) { again in
+                    try await withoutActuallyEscaping(heard) { heard in
+                        try await LocalAIWork.run(current) {
+                try await ask(text, after: scene, jpegs: jpegs, system: system, schema: schema, strict: strict,
+                                      fits: fits, again: again, heard: heard, generation: current)
+                        }
+                    }
+                }
+            }
+        }
+        func check() throws {
+            if let generation { try LocalAIWork.check(generation) }
+            else { try Task.checkCancellation() }
+        }
+        try check()
         var req = URLRequest(url: url, timeoutInterval: shared ? 210 : 60)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -661,12 +681,15 @@ struct Model {
         var out = "", thought = 0, thinking: Double?, thoughts = ""
         let session = shared ? SharedQwen.localSession : URLSession.shared
         let (lines, response) = try await session.bytes(for: req)
+        try check()
         if let code = (response as? HTTPURLResponse)?.statusCode, code != 200 {
             var detail = ""
-            for try await l in lines.lines { detail += l }
+            for try await l in lines.lines { try check(); detail += l }
+            try check()
             throw ModelError("Server returned \(code): \(detail.prefix(200))")
         }
         for try await line in lines.lines {
+            try check()
             guard line.hasPrefix("data: "), line != "data: [DONE]",
                   let d = try JSONSerialization.jsonObject(with: Data(line.dropFirst(6).utf8)) as? [String: Any],
                   let delta = (d["choices"] as? [[String: Any]])?.first?["delta"] as? [String: Any],
@@ -679,19 +702,20 @@ struct Model {
             }
             if first == nil { first = Date().timeIntervalSince(start) }
             out += text
-            await heard(text)
+            heard(text)
         }
         if Self.trace, !thoughts.isEmpty { print("THOUGHT " + thoughts.replacingOccurrences(of: "\n", with: " ")) }
         if Self.trace { print(String(format: "TRACE %@ read %.2f first %.2f total %.2f thought %d prompt %d | %@", effort, thinking ?? first ?? 0, first ?? 0, Date().timeIntervalSince(start), thought, text.count, out)) }
-        try Task.checkCancellation()
+        try check()
         if !strict {
             if let a = out.firstIndex(of: "{"), let b = out.lastIndex(of: "}"), a < b { out = String(out[a...b]) }  // Without what it may have put around it
-            if await !fits(out) {
+            if !fits(out) {
                 if Self.trace { print("TRACE misfit \(out.prefix(300))") }
-                await again()
+                again()
+                try check()
                 var next = self
                 if out.isEmpty { next.effort = "off" }  // It was lost in thought, and would be again
-                return try await next.ask(text, after: scene, jpegs: jpegs, system: system ?? Self.system(tools: tools), schema: schema, strict: true, fits: fits, again: again, heard: heard)
+                return try await next.ask(text, after: scene, jpegs: jpegs, system: system ?? Self.system(tools: tools), schema: schema, strict: true, fits: fits, again: again, heard: heard, generation: generation)
             }
         }
         return (out, first ?? Date().timeIntervalSince(start))

@@ -49,3 +49,39 @@ enum SharedQwen {
 
     static let localSession = URLSession(configuration: .ephemeral, delegate: NoRedirects(), delegateQueue: nil)
 }
+
+/// A switch cycle invalidates work even if Local AI is enabled again before it returns.
+@MainActor
+enum LocalAIWork {
+    private(set) static var generation = UUID()
+    private static var active: [UUID: () -> Void] = [:]
+
+    static func revoke() {
+        generation = UUID()
+        for cancel in active.values { cancel() }
+        active.removeAll()
+    }
+
+    static func check(_ expected: UUID) throws {
+        try Task.checkCancellation()
+        guard generation == expected else { throw CancellationError() }
+    }
+
+    static func run<T: Sendable>(_ expected: UUID, operation: @escaping @MainActor () async throws -> T) async throws -> T {
+        try check(expected)
+        let id = UUID()
+        let task = Task { @MainActor in
+            try check(expected)
+            return try await operation()
+        }
+        active[id] = { task.cancel() }
+        defer { active[id] = nil }
+        let value = try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            task.cancel()
+        }
+        try check(expected)
+        return value
+    }
+}

@@ -277,9 +277,26 @@ struct Island: View {
                 }
                 .padding(.horizontal, 18)
             }
+            HStack(spacing: 4) {
+                Text("Look").font(.system(size: 12)).foregroundStyle(dim).frame(width: 66, alignment: .leading)
+                Button("Scroll") { Gaze.shared.toggle(.scroll); agent.objectWillChange.send() }.buttonStyle(Chip(on: Gaze.shared.isOn(.scroll)))
+                    .help("Look near the bottom to scroll on, near the top to go back. Uses the camera")
+                Button("Eye contact") { Gaze.shared.toggle(.contact); agent.objectWillChange.send() }.buttonStyle(Chip(on: Gaze.shared.isOn(.contact)))
+                    .help("Look at the notch while you talk, and it knows you mean Skylight. Uses the camera")
+                Button("Nods") { Gaze.shared.toggle(.nod); agent.objectWillChange.send() }.buttonStyle(Chip(on: Gaze.shared.isOn(.nod)))
+                    .help("Nod or shake your head to answer. Uses AirPods if you wear them, or else the camera, only while a question waits")
+                if Gaze.shared.isSetUp { Button("Calibrate") { Gaze.shared.setUp() }.buttonStyle(Chip(on: false)).help("Look at the top, middle and bottom so it learns how you're sitting, then turns Scroll on. Or say “calibrate”") }
+            }
+            .padding(.horizontal, 18)
+            if Gaze.shared.isOn(.scroll) { ScrollSliders(dim: dim) }
             HStack(spacing: 6) {
                 Button("Speak") { agent.speak.toggle(); agent.objectWillChange.send() }.buttonStyle(Chip(on: agent.speak))
                 Button("Dry run") { agent.dryRun.toggle(); agent.objectWillChange.send() }.buttonStyle(Chip(on: agent.dryRun))
+                Button("Local AI") {
+                    if case .failed = Engine.shared.state { Engine.shared.retry() } else { Engine.shared.turn(on: Engine.isOff) }
+                    agent.objectWillChange.send()
+                }
+                .buttonStyle(Chip(on: !Engine.isOff)).help("Off, simple commands and scrolling with your eyes still work")
                 Spacer()
                 Text("Esc twice stops").font(.system(size: 12)).foregroundStyle(dim)
             }
@@ -320,5 +337,44 @@ struct Chip: ButtonStyle {
             .background(on ? fill.opacity(0.94) : .white.opacity(0.11), in: RoundedRectangle(cornerRadius: height * 0.31, style: .continuous))
             .opacity(c.isPressed ? 0.6 : 1)
             .contentShape(Rectangle())
+    }
+}
+
+/// How scrolling with the eyes feels. Each takes effect while it's being dragged.
+struct ScrollSliders: View {
+    var dim: Color
+    @AppStorage("eyeGrabs") private var grabs = false
+    @AppStorage("eyeAmount") private var amount = Creep.Tune().amount
+    @AppStorage("eyeGlide") private var glide = Creep.Tune().glide
+    @AppStorage("eyeGrabArea") private var grabArea = Creep.Tune.grabArea
+    @AppStorage("eyeSpeed") private var speed = Creep.Tune().speed
+    @AppStorage("eyeArea") private var area = Creep.Tune().area
+    @AppStorage("eyeWait") private var wait = Creep.Tune().wait
+
+    var body: some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 4) {
+                Text("Move").font(.system(size: 12)).foregroundStyle(dim).frame(width: 66, alignment: .leading)
+                Button("Drift") { grabs = false }.buttonStyle(Chip(on: !grabs)).help("Keeps moving while you look low")
+                Button("Grab") { grabs = true }.buttonStyle(Chip(on: grabs)).help("Holds still while you read, then moves up a little")
+                Spacer()
+            }
+            if grabs {
+                row("Amount", $amount, Creep.Tune.amounts, "\(Int((amount * 100).rounded()))%").help("How much of the page each grab moves")
+                row("Glide", $glide, Creep.Tune.glides, String(format: "%.1f s", glide)).help("How long each grab takes. Longer is easier to follow")
+            } else { row("Speed", $speed, Creep.Tune.speeds, "\(Int(speed))").help("The fastest the page ever moves") }
+            row("Area", grabs ? $grabArea : $area, Creep.Tune.areas, "\(Int(((grabs ? grabArea : area) * 100).rounded()))%").help("How much of the page, from its bottom up, sets it off")
+            row("Wait", $wait, Creep.Tune.waits, String(format: "%.1f s", wait)).help("How long you look there before it moves")
+        }
+        .padding(.horizontal, 18)
+    }
+
+    private func row(_ name: String, _ v: Binding<Double>, _ r: ClosedRange<Double>, _ shown: String) -> some View {
+        HStack(spacing: 4) {
+            Text(name).foregroundStyle(dim).frame(width: 66, alignment: .leading)
+            Slider(value: v, in: r).controlSize(.small).tint(.white).accessibilityLabel(name)
+            Text(shown).monospacedDigit().foregroundStyle(dim).frame(width: 44, alignment: .trailing)
+        }
+        .font(.system(size: 12))
     }
 }

@@ -60,6 +60,7 @@ struct Pack: Equatable, Identifiable {
 @MainActor final class Engine: ObservableObject {
     enum State: Equatable {
         case idle, missing
+        case off  // Switched off by the user: whatever needs no model still works
         case downloading(done: Int64, total: Int64, perSecond: Double)
         case starting, ready
         case failed(String)
@@ -107,8 +108,12 @@ struct Pack: Equatable, Identifiable {
     @discardableResult
     func preferShared() async -> Bool {
         guard !alone, server == nil, puller == nil else { return false }
-        let offer = await sharedProbe(Pack.all.map(\.repo))
-        guard !Task.isCancelled else { return true }
+        guard !Self.isOff else { state = .off; return true }
+        let generation = LocalAIWork.generation
+        guard let offer = try? await LocalAIWork.run(generation, operation: {
+            await self.sharedProbe(Pack.all.map(\.repo))
+        }), generation == LocalAIWork.generation, !Task.isCancelled else { return true }
+        guard !Self.isOff else { state = .off; return true }
         switch offer {
         case .available(let model, let id):
             guard let pack = Pack.all.first(where: { $0.repo == model }) else { return false }
@@ -129,10 +134,28 @@ struct Pack: Equatable, Identifiable {
     }
 
     var isReady: Bool { state == .ready }
+
+    /// Without the model: eyes, typing, simple commands and other assistants still work, and its memory is free.
+    nonisolated static var isOff: Bool { UserDefaults.standard.bool(forKey: "modelOff") }
+    func turn(on: Bool) {
+        LocalAIWork.revoke()
+        UserDefaults.standard.set(!on, forKey: "modelOff")
+        tries = 0
+        stop()
+        guard on else { return state = .off }
+        Task {
+            while work != nil { try? await Task.sleep(for: .milliseconds(50)) }  // The last start is still winding down
+            if !Self.isOff { start() }
+        }
+    }
     func waitUntilReady() async throws {
+        let generation = LocalAIWork.generation
         if hasSharedOffer { await preferShared() }
-        while state != .ready {
+        while true {
+            try LocalAIWork.check(generation)
+            if state == .ready { return }
             if case .failed(let why) = state { throw ModelError(why) }
+            if state == .off { throw ModelError("That needs Local AI, which is off. Turn it on in Settings.") }
             if state == .missing { throw ModelError("The model isn't downloaded yet") }
             try await Task.sleep(for: .milliseconds(100))
         }
@@ -142,20 +165,27 @@ struct Pack: Equatable, Identifiable {
 
     func start() {
         guard work == nil, state != .ready else { return }
+        if !alone, Self.isOff { return state = .off }
         work = Task {
             defer { work = nil }
             if await preferShared() { return }
-            if !alone, let running = await Self.answers(URL(string: "http://localhost:12345")!) {
+            let running = alone ? nil : await Self.answers(URL(string: "http://localhost:12345")!)
+            guard !Task.isCancelled else { return }
+            if let running {
                 (Self.base, Self.pack) = (URL(string: "http://localhost:12345")!, running)
                 state = .ready
                 return Self.warm()
             }
             if !picked {
-                if let best = await Task.detached(operation: { Pack.best() }).value { Self.pack = best }
+                let best = await Task.detached(operation: { Pack.best() }).value
+                guard !Task.isCancelled else { return }
+                if let best { Self.pack = best }
                 picked = true
             }
             let pack = Self.pack
-            guard await Task.detached(operation: { pack.downloaded }).value else { return state = .missing }
+            let downloaded = await Task.detached(operation: { pack.downloaded }).value
+            guard !Task.isCancelled else { return }
+            guard downloaded else { return state = .missing }
             guard let tool = Self.tool else { return state = .failed("Part of Skylight is missing. Install it again.") }
             state = .starting
             let base = URL(string: "http://127.0.0.1:\(ownPort)")!
@@ -166,18 +196,20 @@ struct Pack: Equatable, Identifiable {
                            "--no-update-check", "--log-file", "off"]  // Its log would keep the start of every request on disk
             p.standardOutput = FileHandle.nullDevice
             p.standardError = errors
-            errors.fileHandleForReading.readabilityHandler = { tail.add($0.availableData) }  // In memory only
+            errors.fileHandleForReading.readabilityHandler = { tail.read($0) }  // In memory only
             do { try p.run() } catch { return state = .failed("The model couldn't start: \(error.localizedDescription)") }
             server = p
             Self.outlive(p)
             let begun = Date()
             while !Task.isCancelled {
-                if await Self.answers(base) == pack { break }
+                let ready = await Self.answers(base)
+                guard !Task.isCancelled else { return }
+                if ready == pack { break }
                 if !p.isRunning { return state = .failed("The model stopped while starting. \(tail.last)") }
                 if Date().timeIntervalSince(begun) > 300 { p.terminate(); return state = .failed("The model took too long to start.") }
                 try? await Task.sleep(for: .milliseconds(300))
             }
-            guard !Task.isCancelled else { return p.terminate() }
+            guard !Task.isCancelled else { return }
             Self.base = base
             state = .ready
             Self.warm()
@@ -235,7 +267,7 @@ struct Pack: Equatable, Identifiable {
     /// Has the model read the openings now, so real requests that begin with the same bytes skip them.
     /// Happens by itself once the model is ready. Cheap to repeat, so call it again when the user starts to speak or type: it wakes the GPU too.
     static func warm() {
-        guard warming == nil, base != SharedQwen.base else { return }
+        guard warming == nil, !isOff, base != SharedQwen.base else { return }
         warming = Task {
             for o in openings() {
                 var r = URLRequest(url: base.appendingPathComponent("v1/chat/completions"), timeoutInterval: 20)
@@ -267,7 +299,7 @@ struct Pack: Equatable, Identifiable {
             p.executableURL = tool
             p.arguments = ["pull", pack.repo]
             (p.standardOutput, p.standardError) = (out, out)
-            out.fileHandleForReading.readabilityHandler = { tail.add($0.availableData) }
+            out.fileHandleForReading.readabilityHandler = { tail.read($0) }
             do { try p.run() } catch { work = nil; return state = .failed("The download couldn't start: \(error.localizedDescription)") }
             puller = p
             var marks: [(Date, Int64)] = []
@@ -302,6 +334,11 @@ struct Pack: Equatable, Identifiable {
     private final class Tail: @unchecked Sendable {
         private let lock = NSLock()
         private var text = ""
+        /// Empty means the other end closed. It would be called again at once, forever, taking a whole core.
+        func read(_ h: FileHandle) {
+            let d = h.availableData
+            if d.isEmpty { h.readabilityHandler = nil } else { add(d) }
+        }
         func add(_ d: Data) { lock.withLock { text = String((text + String(decoding: d, as: UTF8.self)).suffix(2000)) } }
         var last: String {
             lock.withLock { text.components(separatedBy: CharacterSet(charactersIn: "\r\n")).last { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.map { String($0.prefix(160)) } ?? "" }

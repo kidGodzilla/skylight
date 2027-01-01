@@ -88,6 +88,13 @@ extension Wake {
         return ["turn", "switch"].contains(first) && (rest.contains("on") || rest.contains("off")) && ["mode", "bluetooth", "wifi", "notifications", "fi"].contains { rest.contains($0) } && !["on", "off"].contains(w.last!)
     }
 
+    /// “Recalibrate”, “calibrate my eyes again”. Not “calibrate the display”, which is something to do on the Mac.
+    static func recalibrates(_ text: String) -> Bool {
+        let w = Phrase.words(request(in: text) ?? text).filter { !Phrase.fillers.contains($0) }
+        let about: Set = ["re", "my", "the", "your", "eye", "eyes", "scroll", "scrolling", "tracking", "tracker", "gaze", "again", "please", "can", "you", "could", "let's", "lets", "it", "now"]
+        return w.contains { ["recalibrate", "calibrate", "recalibration", "calibration", "recalibrating"].contains($0) } && w.allSatisfy { about.contains($0) || $0.hasPrefix("recalibrat") || $0.hasPrefix("calibrat") }
+    }
+
     /// Whether words were said to Skylight. `talking`: other people were just heard. `asked`: it is waiting for an answer.
     static func meant(_ text: String, running: Bool = false, asked: Bool = false, talking: Bool = false) -> Meant {
         let s = Phrase.words(text).filter { !Phrase.fillers.contains($0) }
@@ -127,9 +134,10 @@ struct DoubleTap {
     mutating func other() { last = -.infinity }
 }
 
-/// Caps Lock twice, or ⌥S, from anywhere. Twice leaves Caps Lock as it was.
+/// From anywhere: Caps Lock twice opens the field, ⌥S starts and stops listening. Twice leaves Caps Lock as it was.
 @MainActor enum HotKey {
-    static let label = "Caps Lock twice"
+    static let label = "⌥S"
+    static var write: () -> Void = {}
     private static var taps = DoubleTap()
     private static var monitors: [Any] = []
     private static var act: () -> Void = {}
@@ -140,7 +148,7 @@ struct DoubleTap {
         guard ref == nil else { return }
         let see: (NSEvent) -> Void = { e in
             let (key, at, flags) = (e.keyCode, e.timestamp, e.type == .flagsChanged)
-            MainActor.assumeIsolated { if flags, key == UInt16(kVK_CapsLock) { if taps.tap(at: at) { act() } } else { taps.other() } }
+            MainActor.assumeIsolated { if flags, key == UInt16(kVK_CapsLock) { if taps.tap(at: at) { write() } } else { taps.other() } }
         }
         if let m = NSEvent.addGlobalMonitorForEvents(matching: [.flagsChanged, .keyDown], handler: see) { monitors.append(m) }
         if let m = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .keyDown], handler: { see($0); return $0 }) { monitors.append(m) }

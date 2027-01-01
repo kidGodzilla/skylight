@@ -5,6 +5,13 @@ struct ModelError: Error { init(_ reason: String) {} }
 @main
 enum Fixture {
     @MainActor static func main() async throws {
+        if Engine.isOff {
+            let engine = Engine(sharedProbe: { _ in preconditionFailure("Probed while Local AI was off") })
+            let handled = await engine.preferShared()
+            precondition(handled && engine.state == .off)
+            print("PASS Local AI off suppresses shared discovery")
+            return
+        }
         let pack = Pack.all[0]
         let supported = Pack.all.map(\.repo)
         func payload(_ state: String, upstream: String? = pack.repo, secondID: String = "other") -> Data {
@@ -30,6 +37,22 @@ enum Fixture {
         offer = .available(pack: pack.repo, id: "qwen4-35b")
         try await engine.waitUntilReady()
         precondition(Engine.base == SharedQwen.base)
+        var pending: CheckedContinuation<SharedQwen.Offer, Never>?
+        let interrupted = Engine(sharedProbe: { _ in
+            await withCheckedContinuation { pending = $0 }
+        })
+        let oldProbe = Task { await interrupted.preferShared() }
+        while pending == nil { await Task.yield() }
+        let oldGeneration = LocalAIWork.generation
+        LocalAIWork.revoke()
+        pending?.resume(returning: .available(pack: pack.repo, id: "old"))
+        _ = await oldProbe.value
+        precondition(!interrupted.hasSharedOffer && Engine.requestModel == "qwen4-35b")
+        do {
+            try LocalAIWork.check(oldGeneration)
+            preconditionFailure("Revoked response generation remained valid")
+        } catch is CancellationError {}
+        print("PASS revoked probe and response generations")
         print("PASS shared ready/cold/older proxy, download suppression and recovery")
     }
 }

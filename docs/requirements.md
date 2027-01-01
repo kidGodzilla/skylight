@@ -22,7 +22,7 @@ Written 16 December 2026 for Skylight, but usable for any app of this kind.
 | # | Requirement | Passes when | Priority | From | Skylight |
 |---|---|---|---|---|---|
 | 1.1 | Take requests by voice or typing, and switch at any time | A task begun by voice can be corrected by typing | Must | S F | Yes |
-| 1.2 | Start and stop listening with one easy key | One hand, any app, without triggering something else | Must | S F | Partly: Caps Lock twice, untested on a real keyboard |
+| 1.2 | Start and stop listening with one easy key | One hand, any app, without triggering something else | Must | S F | ⌥S, untested on a real keyboard |
 | 1.3 | Wait for the end of the request, allowing pauses | "Open the email… from Sam" is one request | Must | F L | Yes |
 | 1.4 | Ignore talk meant for other people | 0 actions in 30 minutes of nearby conversation | Must | S F | Partly: 48 of 50 written examples right, and now a failed check counts as "not for me" |
 | 1.5 | Show the words as they are heard | First words on screen within 1 s | Must | F | Yes |
