@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 struct Action: Codable, Equatable {
@@ -34,6 +35,13 @@ struct Action: Codable, Equatable {
         a.id = nil
         if a.target.isEmpty { a.target = c.label }
         return a
+    }
+    /// Keys held down during a click: cmd adds a row to what is selected, shift selects up to it.
+    var held: CGEventFlags {
+        guard action == .click, let t = text?.lowercased() else { return [] }
+        let keys = t.split { !$0.isLetter }.map(String.init).filter { !["click", "key"].contains($0) }
+        guard !keys.isEmpty, keys.allSatisfy({ ["cmd", "command", "shift"].contains($0) }) else { return [] }
+        return keys.contains("shift") ? keys.count > 1 ? [.maskShift, .maskCommand] : .maskShift : .maskCommand
     }
     /// The words a scroll should bring into view, if it isn't just up or down.
     var scrollsTo: String? {
@@ -479,7 +487,7 @@ struct Model {
         \(jpeg == nil ? "No picture this time, so go by the names above. If they aren't enough, give no steps and no say, and you will be shown the screen." : close != nil ? "The first picture is the whole screen, the second a close-up of part of it, to read from. Much of what they show is not in the list of controls: act on that by target, with x,y as in the first picture.Here you may think a little longer: note in one line what the close-up shows, check which moves that allows, and take the best one. A hint or suggestion on screen only points at something; you still have to do it." : "That was the screen.")
         \(commands.isEmpty ? "" : "Menu commands that may fit: " + commands.joined(separator: "; ") + "\n")Already read, no longer on screen: \(notes.isEmpty ? "nothing" : "\n" + notes.joined(separator: "\n"))
         Now: \(When.say(now)). Tomorrow is \(When.day(Calendar.current.startOfDay(for: now).addingTimeInterval(36 * 3600)))
-        \(Sounds.hint(task, names: windows + controls.filter { !$0.label.isEmpty }.map(\.label) + notes))\(tools ? Tool.hint(for: task) : "")Task: \(task)\(Agent.goesOn(task) ? "\nThis one goes on, so it is not complete after a few moves: leave say out and keep going until it is won, lost or stuck, or as long as they asked. Never hand it back for the user to go on with." : "")
+        \(Sounds.hint(task, names: windows + controls.filter { !$0.label.isEmpty }.map(\.label) + notes, more: controls.contains { $0.role == "scroll area" && $0.value.contains("below") }))\(tools ? Tool.hint(for: task) : "")\(Agent.takesMany(task) ? Self.many : "")Task: \(task)\(Agent.goesOn(task) ? "\nThis one goes on, so it is not complete after a few moves: leave say out and keep going until it is won, lost or stuck, or as long as they asked. Never hand it back for the user to go on with." : "")
         Steps so far: \(history)
         """, after: scene(earlier: earlier, window: window, windows: windows, minimized: minimized, controls: controls, drawn: close != nil), jpegs: [jpeg, close].compactMap { $0 }, schema: Plan.schema(tools: tools), fits: { !taken.isEmpty || (try? Plan(json: Data($0.utf8))) != nil }, again: { reader = Plan.Reader(); hasty = true }) { text in
             for a in reader.add(text) where !hasty || Plan.goes(a, after: taken, among: controls) { if let a { taken.append(a) }; each(a) }
@@ -631,6 +639,8 @@ struct Model {
         """#
         }
     }
+    /// Said only when it matters: words added to every request change answers that have nothing to do with them.
+    private static let many = "To act on several rows of a list at once: click the first one it should happen to, then each other one it should happen to with text \"cmd\", which adds a row, or takes it out if it was selected. For all but a few: click one, key cmd+a, then click those few with text \"cmd\" to take them out. Look at which rows are selected before the Archive, Delete or move that does them all. Selected rows stay selected while you scroll.\n"
     private static let partsSchema = #"{"type":"object","properties":{"parts":{"type":"array","maxItems":12,"items":{"type":"object","properties":{"part":{"type":"string"},"step":{"type":"integer"},"done":{"type":"boolean"}},"required":["part","done"],"additionalProperties":false}}},"required":["parts"],"additionalProperties":false}"#
     private static let pointSchema = #"{"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"}},"required":["x","y"],"additionalProperties":false}"#
 

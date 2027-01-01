@@ -57,8 +57,20 @@ enum Sounds {
         return Array(found.prefix(4))
     }
 
-    static func hint(_ said: String, names: [String]) -> String {
+    /// The name in “the email from pre a” when nothing nearby is called that or sounds like it.
+    static func unseen(_ said: String, names: [String]) -> String? {
+        guard alike(said, names: names).isEmpty, let m = said.firstMatch(of: /(?i)\b(?:from|by|named|called)\s+((?:[\p{L}\d'’-]+\s*){1,3})/) else { return nil }
+        let ends: Set = ["and", "or", "then", "to", "in", "on", "at", "with", "about", "that", "which", "please", "but", "into", "for", "saying", "is", "when", "if"]
+        let skips: Set = ["the", "a", "an", "my", "me", "here", "there", "it", "this", "that", "them", "him", "her", "you", "last", "next", "now", "today", "yesterday", "tomorrow", "all", "each", "scratch"]
+        let w = m.1.split(separator: " ").prefix { !ends.contains($0.lowercased()) }.map(String.init)
+        guard let first = w.first, !skips.contains(first.lowercased()), !first.allSatisfy(\.isNumber), !names.contains(where: { $0.localizedCaseInsensitiveContains(first) }) else { return nil }
+        return w.joined(separator: " ")
+    }
+
+    /// `more`: whether a list on screen goes on below what shows.
+    static func hint(_ said: String, names: [String], more: Bool = false) -> String {
         let a = alike(said, names: names)
+        if more, let n = unseen(said, names: names) { return "Nothing in view is called “\(n)” or sounds like it, but a list here goes on below. Scroll down through it, looking for that name or one that sounds like it, before you ask about it or pick something else.\n" }
         return a.isEmpty ? "" : "Sounds alike, in case a word was misheard: " + a.map { "“\($0.said)” and “\($0.name)”" }.joined(separator: "; ") + ". Ignore this if the words make sense as they are.\n"
     }
 }

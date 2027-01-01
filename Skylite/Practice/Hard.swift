@@ -8,8 +8,14 @@ extension Drill {
     static let hard: [Drill] = [
         Drill(name: "hard-rename-all", front: "Finder", say: ["Rename all my photos to trip 1, trip 2 and so on, in order."], setup: { s in s.finder.files = (1...8).map { "IMG_22\($0 + 10).jpg" } + ["report.pdf"] }) { s, _ in
             s.finder.files.sorted() == ((1...8).map { "trip \($0).jpg" } + ["report.pdf"]).sorted() && s.finder.files.first == "trip 1.jpg" },
-        Drill(name: "hard-archive-most", say: ["Archive everything in my inbox except the emails from Sam and Priya."]) { s, _ in
+        Drill(name: "hard-archive-most", say: ["Archive everything in my inbox except the emails from Sam and Priya."], setup: { $0.mail.single = true }) { s, _ in
             inbox(s) == ["Sam Lee", "Sam Ortiz", "Priya Nair"] && s.mail.messages.allSatisfy { $0.folder != "Trash" } },
+        Drill(name: "hard-archive-many", say: ["Archive everything in my inbox except the emails from Sam and Priya."]) { s, _ in  // Where cmd adds to the selection, as in the real Mail
+            inbox(s) == ["Sam Lee", "Sam Ortiz", "Priya Nair"] && s.mail.messages.allSatisfy { $0.folder != "Trash" } },
+        Drill(name: "hard-delete-three", say: ["Get rid of the GitHub, Gym and Library emails."]) { s, _ in
+            Set(s.mail.messages.filter { $0.folder == "Trash" }.map(\.from)) == ["GitHub", "Gym", "Library"] && inbox(s).count == 10 },
+        Drill(name: "hard-keep-one", say: ["Theo's photos can stay in the inbox. File the rest away in the archive."]) { s, _ in
+            inbox(s) == ["Theo Park"] && s.mail.messages.allSatisfy { $0.folder != "Trash" } },
         Drill(name: "hard-invoice-chores", say: ["Find the hosting invoice, remind me to pay it the day before it's due, and put the amount in a new note."]) { s, _ in
             s.notes.notes.count == 3 && s.notes.notes.contains { $0.contains("184.50") } && s.tools.reminders.contains { $0.due.map { Calendar.current.isDate($0, inSameDayAs: at("2026-12-19")) } ?? false } },
         Drill(name: "hard-free-at-noon", say: ["Check if I'm free Thursday at noon. If I am, tell Sam Lee yes to lunch, otherwise suggest Friday. Send it."]) { s, _ in

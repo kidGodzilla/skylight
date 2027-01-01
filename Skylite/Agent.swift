@@ -889,7 +889,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
     /// Takes the steps one after another, for as long as the screen goes along. `through`: all were taken. `sure`: each is known to have worked.
     private func run(_ feed: Feed, seen start: Look, timing: (capture: Double, think: Double)) async throws -> (through: Bool, sure: Bool, look: Look, ending: Ending?) {
         var now = start, sure = true, meant = keyboard(start)
-        var i = -1
+        var i = -1, scrolled = false
         while let wanted = try await feed.step(i + 1) {
             i += 1
             try Task.checkCancellation()
@@ -911,7 +911,20 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
                 if !here.label.isEmpty { a.target = String(here.label.prefix(80)) }
                 // Typing into a short field that holds something means changing it, not adding to the end: “5:00 PM5:00 PM”.
                 if a.action == .type, here.role == "field", !here.value.isEmpty, here.frame.height < 44, a.text?.first?.isWhitespace == false { a.action = .fill }
-            } else if i > 0, a.x != nil, now.front != start.front { return (false, false, now, nil) }  // That place now belongs to something else
+            } else if i > 0, a.x != nil, now.front != start.front { return (false, false, now, nil)  // That place now belongs to something else
+            } else if i > 0, a.id == nil, a.x != nil, !a.target.isEmpty, [.click, .double_click, .right_click].contains(a.action) {
+                // Its place was guessed before it could be seen, but its name is on screen now
+                let named = now.controls.filter { $0.role != "text" && $0.label.compare(a.target, options: .caseInsensitive) == .orderedSame }
+                if named.count == 1 {
+                    on = named[0]
+                    let s = Screen.frame
+                    a.x = Int(((named[0].frame.midX - s.minX) / s.width * 1000).rounded()); a.y = Int(((named[0].frame.midY - s.minY) / s.height * 1000).rounded())
+                } else if scrolled {
+                    history.append("Stopped before “\(a.action.rawValue) \(a.target.prefix(60))”: things have moved since you looked, so its place was only a guess. Look again.")
+                    return (false, false, now, nil)
+                }
+            }
+            if a.action == .scroll { scrolled = true }
             if a.scrollsTo != nil, on == nil, a.x == nil, let area = now.controls.filter({ $0.role == "scroll area" }).max(by: { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }) ?? now.controls.first(where: { $0.role == "row" }) {
                 on = area  // It didn't say where, so the biggest list or page
                 let s = Screen.frame
@@ -967,6 +980,11 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
                 if [.type, .fill].contains(a.action) {
                     let text = Reach.loose(a.text ?? "")
                     shaky = !confirmed && !text.isEmpty && !next.controls.contains { $0.role == "field" && Reach.loose($0.value).contains(text) }
+                }
+                if let wrong = Self.mischosen(a, on, from: now.controls, to: next.controls) {
+                    if let q = Self.quiet(a) { history[history.count - 1] = history[history.count - 1].replacingOccurrences(of: q, with: "") }  // It didn't select everything after all
+                    history.append(wrong)
+                    return (false, false, next, nil)
                 }
                 // The same step making the same change again means something in between undid it.
                 let again = loops.see(next.state, after: "\(a.action) \(a.text ?? "")")
@@ -1295,6 +1313,24 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
         }
     }
 
+    /// What went wrong with a click on a row, if something else is selected now than was meant. What follows, like Archive, would hit that.
+    static func mischosen(_ a: Action, _ on: Control?, from old: [Control], to new: [Control]) -> String? {
+        func lit(_ all: [Control]) -> [Control] { all.filter { $0.role == "row" && $0.value.hasPrefix("selected") } }
+        let was = lit(old), now = lit(new)
+        // Select all, in a list rather than in text. Not every list does it
+        if a.action == .key, a.text?.lowercased().replacingOccurrences(of: " ", with: "") == "cmd+a", !was.isEmpty, !old.contains(where: { $0.focused && ["field", "text area"].contains($0.role) }), now.count <= was.count, old.filter({ $0.role == "row" }).count > was.count {
+            return "Stopped: cmd+a did not select the rows. Selected now: \(Self.names(now)). Pick them one by one instead."
+        }
+        guard a.action == .click, let on, on.role == "row" else { return nil }
+        let mine = on.find(in: new)
+        if let mine, !mine.value.hasPrefix("selected"), !was.contains(where: { $0.label == on.label }), let other = now.first(where: { n in n.label != on.label && !was.contains { $0.label == n.label } }) {
+            return "Stopped: that click selected “\(other.label.prefix(60))”, not “\(on.label.prefix(60))”. Select the right one before doing anything to it."
+        }
+        guard a.held == .maskCommand, let lost = was.first(where: { w in w.label != on.label && w.find(in: new).map { !$0.value.hasPrefix("selected") } == true }) else { return nil }
+        return "Stopped: “\(lost.label.prefix(60))” is no longer selected. This list keeps only one row selected at a time, and now that is “\(on.label.prefix(60))”, so don't act before you have clicked the right one. Do them one by one: click a row the Task wants done, act on it, then the next."
+    }
+    private static func names(_ rows: [Control]) -> String { rows.prefix(12).map { "“\($0.label.prefix(40))”" }.joined(separator: ", ") }
+
     /// Whether most of what can be pressed is new.
     static func moved(from old: [Control], to new: [Control]) -> Bool {
         let was = Set(old.map { "\($0.role)|\($0.label)" }), can = new.filter { !["text", "row", "scroll area"].contains($0.role) && !$0.label.isEmpty }
@@ -1305,6 +1341,11 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
     /// Whether a request is for something that has no natural last step, like a game.
     nonisolated static func goesOn(_ s: String) -> Bool {
         s.range(of: #"\b(keep|keeps|continue|carry on|go on|until|till|nonstop|non-stop|don't stop|forever|as long as|as far as|play(?!\w)(?! (?:it|this|that|some|the|a|my)? ?(?:next |last )?(?:music|song|track|album|video|playlist|podcast|movie|episode)))\b"#, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    /// Whether a request is about a whole group of things, as in “archive everything except …”.
+    static func takesMany(_ s: String) -> Bool {
+        s.range(of: #"\b(all|every|everything|each|both|except|the rest|the others|these|those|any)\b"#, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
     /// Whether a request names more than one thing to do.
