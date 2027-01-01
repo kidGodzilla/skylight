@@ -313,7 +313,7 @@ struct Turn {
 /// One screenshot in, the next few steps out.
 struct Model {
     var url = Engine.base.appendingPathComponent("v1/chat/completions")
-    var name = Engine.pack.repo
+    var name = Engine.requestModel
     var effort = "off"
     var patience = 0  // Lets a thought run on to this many tokens, where a rushed answer does harm
     var facts: [String] = []  // What the user asked to remember

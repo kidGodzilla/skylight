@@ -71,6 +71,9 @@ struct Pack: Equatable, Identifiable {
     /// Where the model answers. Set once, before anything asks.
     nonisolated(unsafe) static var base = URL(string: "http://localhost:12345")!
 
+    nonisolated(unsafe) private static var sharedModelID: String?
+    nonisolated static var requestModel: String { sharedModelID ?? pack.repo }
+
     @Published private(set) var state = State.idle
     private var picked = false
     private(set) var hasSharedOffer = false
@@ -107,14 +110,17 @@ struct Pack: Equatable, Identifiable {
         let offer = await sharedProbe(Pack.all.map(\.repo))
         guard !Task.isCancelled else { return true }
         switch offer {
-        case .available(let model):
+        case .available(let model, let id):
             guard let pack = Pack.all.first(where: { $0.repo == model }) else { return false }
             hasSharedOffer = true
-            (Self.base, Self.pack) = (SharedQwen.base, pack)
+            (Self.base, Self.pack, Self.sharedModelID) = (SharedQwen.base, pack, id)
             state = .ready
         case .needsUpgrade:
             hasSharedOffer = true
             state = .failed("Update Local Models to connect to shared Qwen 4.")
+        case .ambiguous:
+            hasSharedOffer = true
+            state = .failed("Local Models lists more than one match for shared Qwen 4.")
         case .absent:
             guard hasSharedOffer else { return false }
             state = .failed("Shared Qwen 4 is unavailable. Open Local Models and try again.")
