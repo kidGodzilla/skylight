@@ -461,14 +461,19 @@ struct Model {
         """ }
 
     /// Has the server read the screen now. The answer is thrown away.
-    func prime(earlier: [Turn], window: String, windows: [String], minimized: [String], controls: [Control], jpeg: Data?) async {
-        guard !Engine.isOff, url != SharedQwen.base.appendingPathComponent("v1/chat/completions") else { return }
-        var r = URLRequest(url: url, timeoutInterval: 20)
+    @MainActor func prime(earlier: [Turn], window: String, windows: [String], minimized: [String], controls: [Control], jpeg: Data?) async {
+        guard !Engine.isOff else { return }
+        // A shared model may be asleep: this wakes it while they are still talking. Only for the launcher we know, as it is sent what is on screen.
+        let shared = url == SharedQwen.base.appendingPathComponent("v1/chat/completions"), generation = LocalAIWork.generation
+        if shared { guard await Engine.shared.preferShared(), Engine.shared.isReady, generation == LocalAIWork.generation else { return } }
+        var r = URLRequest(url: url, timeoutInterval: shared ? 210 : 20)
         r.httpMethod = "POST"
         r.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let parts = [["type": "text", "text": scene(earlier: earlier, window: window, windows: windows, minimized: minimized, controls: controls)]] + Self.pictures([jpeg].compactMap { $0 })
         r.httpBody = try? body(Self.system(tools: tools), parts, schema: Plan.schema(tools: tools), only: true)
-        _ = try? await URLSession.shared.data(for: r)
+        guard shared else { _ = try? await URLSession.shared.data(for: r); return }
+        let ready = r
+        _ = try? await LocalAIWork.run(generation) { _ = try await SharedQwen.localSession.data(for: ready) }
     }
     private static func pictures(_ jpegs: [Data]) -> [[String: Any]] { jpegs.map { ["type": "image_url", "image_url": ["url": "data:image/jpeg;base64," + $0.base64EncodedString()]] } }
 
