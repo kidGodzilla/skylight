@@ -1064,7 +1064,7 @@ enum Phase { case idle, thinking, acting, paused, asking, approval, done, error 
             return .look
         }
         if a.action == .draw {  // Changes nothing, so it needs no check, no question and no waiting
-            let marks = (a.marks ?? []).prefix(6), placed = marks.compactMap { Ink($0, controls: now.controls, screen: Screen.frame) }
+            let marks = (a.marks ?? []).prefix(6).map { $0.righted(in: now.controls, said: said) }, placed = marks.compactMap { Ink($0, controls: now.controls, screen: Screen.frame) }
             draw(placed)
             steps.append(step)
             history.append("\(n). " + (placed.isEmpty ? marks.isEmpty ? "cleared the marks" : "draw failed: no mark had a place. Give an id, or x,y and x2,y2" : "drawn: " + placed.map(\.summary).joined(separator: "; ")))

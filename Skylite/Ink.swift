@@ -21,6 +21,23 @@ struct Mark: Codable, Equatable {
     var label: String?
     var color: Tint?
 
+    /// The number is sometimes the next row's while the label has the right name. Moved only when that name is one other control's, and the user didn't mention the numbered one.
+    func righted(in controls: [Control], said: [String]) -> Mark {
+        guard shape != .note, let i = id, controls.indices.contains(i - 1), let label else { return self }
+        let name = label.replacingOccurrences(of: #"^\s*\d+[.):]\s*"#, with: "", options: .regularExpression).trimmingCharacters(in: .whitespaces).lowercased()
+        let at = controls[i - 1], words = Self.words(said.joined(separator: " "))
+        guard name.count > 2, !at.label.isEmpty, !at.label.lowercased().contains(name), words.isDisjoint(with: Self.words(Self.head(at.label))) else { return self }
+        let fits = controls.indices.filter { controls[$0].role == at.role && (controls[$0].label.lowercased() == name || Self.head(controls[$0].label) == name) }
+        guard fits.count == 1 else { return self }
+        var m = self
+        m.id = fits[0] + 1
+        return m
+    }
+
+    /// “Sam Ortiz” of “Sam Ortiz — Budget review”.
+    private static func head(_ s: String) -> String { s.lowercased().components(separatedBy: " — ")[0].components(separatedBy: ", ")[0] }
+    private static func words(_ s: String) -> Set<String> { Set(s.lowercased().replacingOccurrences(of: "’", with: "'").replacingOccurrences(of: "'s", with: "").split { !$0.isLetter && !$0.isNumber }.map(String.init).filter { $0.count > 2 }) }
+
     static let schema = #"{"type":"array","items":{"type":"object","properties":{"shape":{"type":"string","enum":["# + Shape.allCases.map { "\"\($0.rawValue)\"" }.joined(separator: ",")
         + #"]},"id":{"type":"integer"},"x":{"type":"integer"},"y":{"type":"integer"},"x2":{"type":"integer"},"y2":{"type":"integer"},"label":{"type":"string"},"color":{"type":"string","enum":["#
         + Tint.allCases.map { "\"\($0.rawValue)\"" }.joined(separator: ",") + #"]}},"required":["shape"],"additionalProperties":false}}"#

@@ -358,6 +358,12 @@ extension Practice {
         check("double tap", [k.tap(at: 1), k.tap(at: 1.3), k.tap(at: 1.5), k.tap(at: 3)] == [false, true, false, false])
         k.other(); check("not with typing between", !k.tap(at: 3.2))
         check("days", When.span("2026-12-17", nil, now: Date()).1 == When.parse("2026-12-18")!.date && When.span("2026-12-17", "2026-12-18", now: Date()).1 == When.parse("2026-12-19")!.date)
+        let list = ["Archive", "Sam Lee — Lunch?", "Sam Ortiz — Budget review", "Kate Moss-Bell — New address", "Alex Kim — Designs", "Alex Kim — Lunch"].map { Control(role: "row", label: $0, frame: .zero) } + [Control(role: "button", label: "Reply", frame: .zero)]
+        for (i, label, said, want, shape) in [(4, "2. Sam Ortiz", "Underline the two emails from people called Sam.", 3, .underline), (3, "2. Sam Ortiz", "Underline the two emails from people called Sam.", 3, .underline),
+                                              (4, "Archive", "Circle Kate's email and label it Archive.", 4, .circle), (4, "Sam Lee", "Put a note there that says Sam Lee.", 4, .note), (4, "1. Open this", "How do I read it?", 4, .arrow),
+                                              (4, "Alex Kim", "Circle the designer's email.", 4, .circle), (4, "Reply", "How do I answer?", 4, .arrow), (4, "Sam Ortiz", "Circle Sam's email.", 3, .circle)] as [(Int, String, String, Int, Mark.Shape)] {
+            check("mark \(i) “\(label)” for “\(said)”", Mark(shape: shape, id: i, label: label).righted(in: list, said: [said]).id == want)
+        }
         print("RULES \(right)/\(total)")
         quick()
     }
