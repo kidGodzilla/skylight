@@ -614,7 +614,7 @@ struct Model {
 
     /// The fixed start of each kind of request, for the server to read ahead of time. It has to match the real ones to the byte.
     static func openings(effort: String) -> [Data] {
-        let m = Model(effort: plain(effort)), kinds: [(Model, String, String)] = [(m, system(tools: true), Plan.schema(tools: true)), (Model(effort: "off"), listener, listenerSchema), (Model(effort: "low"), checker, verdictSchema), (Model(effort: "high"), system(tools: true), Plan.schema(tools: true))]
+        let m = Model(effort: plain(effort)), kinds: [(Model, String, String)] = [(m, system(tools: true), Plan.schema(tools: true)), (Model(effort: "off"), system(tools: true), Plan.schema(tools: true)), (Model(effort: "off"), listener, listenerSchema), (Model(effort: "low"), checker, verdictSchema), (Model(effort: "high"), system(tools: true), Plan.schema(tools: true))]
         return kinds.compactMap { try? $0.0.body($0.1, nil, schema: $0.2) }
     }
     static func plain(_ effort: String) -> String { effort == "auto" ? "low" : effort }
@@ -717,8 +717,10 @@ struct Model {
             }
             if first == nil { first = Date().timeIntervalSince(start) }
             out += text
+            if !strict, out.count > 60, !out.contains("{") { break }  // Chatting, not replying as asked
             heard(text)
         }
+        lines.task.cancel()  // Broken off, the server would think on to the end, and the next answer would wait for it
         if Self.trace, !thoughts.isEmpty { print("THOUGHT " + thoughts.replacingOccurrences(of: "\n", with: " ")) }
         if Self.trace { print(String(format: "TRACE %@ read %.2f first %.2f total %.2f thought %d prompt %d | %@", effort, thinking ?? first ?? 0, first ?? 0, Date().timeIntervalSince(start), thought, text.count, out)) }
         try check()
@@ -729,8 +731,10 @@ struct Model {
                 again()
                 try check()
                 var next = self
-                if out.isEmpty { next.effort = "off" }  // It was lost in thought, and would be again
-                return try await next.ask(text, after: scene, jpegs: jpegs, system: system ?? Self.system(tools: tools), schema: schema, strict: true, fits: fits, again: again, heard: heard, generation: generation)
+                // Lost in thought, and would be again. Asked the same way, just without thinking, the server has already read how it starts
+                let lost = out.isEmpty && effort != "off"
+                if lost { next.effort = "off" }
+                return try await next.ask(text, after: scene, jpegs: jpegs, system: system ?? Self.system(tools: tools), schema: schema, strict: !lost, fits: fits, again: again, heard: heard, generation: generation)
             }
         }
         return (out, first ?? Date().timeIntervalSince(start))
